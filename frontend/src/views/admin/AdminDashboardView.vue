@@ -283,8 +283,8 @@ useAutoRefresh(() => load({ silent: true }));
                     <div
                       class="size-9 rounded-full flex items-center justify-center text-xs font-semibold"
                       :style="{
-                        backgroundColor: employeeColorWash(row.employee.id),
-                        color: employeeColor(row.employee.id),
+                        backgroundColor: employeeColorWash(row.employee.colorSlot),
+                        color: employeeColor(row.employee.colorSlot),
                       }"
                     >
                       {{ initials(row.employee.fullName) }}

@@ -25,7 +25,7 @@ public interface IAdminService
     Task RemoveEmployeeVacationTypeAsync(int balanceId, CancellationToken ct = default);
 
     // Vacation overview (admin calendar)
-    Task<IEnumerable<AdminVacationDayDto>> GetAllVacationDaysAsync(string? userId = null, int? vacationTypeId = null, int? year = null, int? month = null, CancellationToken ct = default);
+    Task<IEnumerable<AdminVacationDayDto>> GetAllVacationDaysAsync(string? userId = null, int? vacationTypeId = null, int? year = null, int? month = null, bool excludeDisabledUsers = false, CancellationToken ct = default);
 
     // Payroll export
     Task<string> GeneratePayrollCsvAsync(int year, int month, string? userId = null, CancellationToken ct = default);

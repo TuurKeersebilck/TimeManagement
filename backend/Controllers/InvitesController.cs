@@ -151,6 +151,7 @@ public class InvitesController(
             UserName = invite.Email,
             Email = invite.Email,
             FullName = dto.FullName,
+            ColorSlot = await EmployeeColorSlots.NextFreeAsync(db.Users, ct: ct),
         };
 
         var result = await userManager.CreateAsync(user, dto.Password);
