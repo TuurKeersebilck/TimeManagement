@@ -228,6 +228,7 @@ public class AdminService(
                 WeeklyHoursLogged = Math.Round(weeklyLogged, 2),
                 ResolvedWeeklyTarget = resolvedWeekly,
                 IsDisabled = u.IsDisabled,
+                ColorSlot = u.ColorSlot,
             };
         });
     }
@@ -245,6 +246,12 @@ public class AdminService(
         var user = await _context.Users.FindAsync([userId], ct)
             ?? throw new ResourceNotFoundException($"User {userId} not found.");
         user.IsDisabled = false;
+
+        // Their slot may have been handed to someone else while they were disabled.
+        var slotTaken = await _context.Users.AnyAsync(u => !u.IsDisabled && u.Id != userId && u.ColorSlot == user.ColorSlot, ct);
+        if (slotTaken)
+            user.ColorSlot = await EmployeeColorSlots.NextFreeAsync(_context.Users, excludeUserId: userId, ct);
+
         await _context.SaveChangesAsync(ct);
     }
 
@@ -761,11 +768,15 @@ public class AdminService(
         int? vacationTypeId = null,
         int? year = null,
         int? month = null,
+        bool excludeDisabledUsers = false,
         CancellationToken ct = default)
     {
         var query = _context.VacationDays
             .AsNoTracking()
             .AsQueryable();
+
+        if (excludeDisabledUsers)
+            query = query.Where(d => !d.User.IsDisabled);
 
         if (!string.IsNullOrEmpty(userId))
             query = query.Where(d => d.UserId == userId);
@@ -781,11 +792,13 @@ public class AdminService(
 
         return await query
             .OrderBy(d => d.Date)
+            .ThenBy(d => d.User.FullName)
             .Select(d => new AdminVacationDayDto
             {
                 Id = d.Id,
                 UserId = d.UserId,
                 EmployeeName = d.User.FullName,
+                EmployeeColorSlot = d.User.ColorSlot,
                 VacationTypeId = d.VacationTypeId,
                 VacationTypeName = d.VacationType.Name,
                 VacationTypeColor = d.VacationType.Color,

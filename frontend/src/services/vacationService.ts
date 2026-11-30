@@ -39,6 +39,7 @@ export interface TeamVacationDay {
   id: number;
   userId: string;
   employeeName: string;
+  employeeColorSlot: number;
   date: string;
   amount: number;
   // Only populated for admins — the API strips these for regular employees

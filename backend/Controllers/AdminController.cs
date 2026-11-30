@@ -250,7 +250,7 @@ public class AdminController(
         [FromQuery] int? month,
         CancellationToken ct)
     {
-        var days = await _adminService.GetAllVacationDaysAsync(userId, vacationTypeId, year, month, ct);
+        var days = await _adminService.GetAllVacationDaysAsync(userId, vacationTypeId, year, month, ct: ct);
         return Ok(days);
     }
 }

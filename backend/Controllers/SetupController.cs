@@ -6,6 +6,7 @@ using Microsoft.EntityFrameworkCore;
 using TimeManagementBackend.Data;
 using TimeManagementBackend.Models;
 using TimeManagementBackend.Models.DTOs;
+using TimeManagementBackend.Services;
 
 namespace TimeManagementBackend.Controllers;
 
@@ -39,6 +40,7 @@ public class SetupController(
             UserName = dto.Email,
             Email = dto.Email,
             FullName = dto.FullName,
+            ColorSlot = await EmployeeColorSlots.NextFreeAsync(db.Users),
             EmailConfirmed = true,
             Role = UserRole.Admin,
         };

@@ -17,7 +17,7 @@ namespace TimeManagementBackend.Migrations
         {
 #pragma warning disable 612, 618
             modelBuilder
-                .HasAnnotation("ProductVersion", "9.0.20")
+                .HasAnnotation("ProductVersion", "10.0.15")
                 .HasAnnotation("Relational:MaxIdentifierLength", 63);
 
             NpgsqlModelBuilderExtensions.UseIdentityByDefaultColumns(modelBuilder);
@@ -571,6 +571,9 @@ namespace TimeManagementBackend.Migrations
 
                     b.Property<string>("CalendarTokenHash")
                         .HasColumnType("text");
+
+                    b.Property<int>("ColorSlot")
+                        .HasColumnType("integer");
 
                     b.Property<string>("ConcurrencyStamp")
                         .IsConcurrencyToken()

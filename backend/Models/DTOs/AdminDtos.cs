@@ -39,6 +39,7 @@ public class EmployeeDto
     public decimal WeeklyHoursLogged { get; set; }
     public decimal? ResolvedWeeklyTarget { get; set; }
     public bool IsDisabled { get; set; }
+    public int ColorSlot { get; set; }
 }
 
 public class EmployeeTargetDto
@@ -118,6 +119,7 @@ public class AdminVacationDayDto
     public int Id { get; set; }
     public string UserId { get; set; } = string.Empty;
     public string EmployeeName { get; set; } = string.Empty;
+    public int EmployeeColorSlot { get; set; }
     public int VacationTypeId { get; set; }
     public string VacationTypeName { get; set; } = string.Empty;
     public string? VacationTypeColor { get; set; }

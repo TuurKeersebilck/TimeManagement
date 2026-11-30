@@ -7,6 +7,8 @@ public class User : IdentityUser
     public string FullName { get; set; } = string.Empty;
     public UserRole Role { get; set; } = UserRole.Employee;
     public bool IsDisabled { get; set; } = false;
+    /// <summary>Index into the calendar color palette, assigned on creation so teammates get distinct colors. See <c>EmployeeColorSlots</c>.</summary>
+    public int ColorSlot { get; set; }
     public string? CalendarTokenHash { get; set; }
     public DateTimeOffset? CalendarTokenExpiresAt { get; set; }
     public DateTimeOffset? CalendarTokenExpiryNotifiedAt { get; set; }
