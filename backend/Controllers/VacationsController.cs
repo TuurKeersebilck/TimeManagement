@@ -240,7 +240,9 @@ public class VacationsController(
         [FromQuery] int? month,
         CancellationToken ct)
     {
-        var days = await _adminService.GetAllVacationDaysAsync(null, null, year, month, ct);
+        // Disabled users have left the team: hide them from the shared calendar.
+        // The admin endpoints still return them for history and payroll.
+        var days = await _adminService.GetAllVacationDaysAsync(null, null, year, month, excludeDisabledUsers: true, ct);
 
         // Non-admins may only see who is off and when — not the vacation type or note
         if (!User.IsInRole("Admin"))
@@ -250,6 +252,7 @@ public class VacationsController(
                 Id = d.Id,
                 UserId = d.UserId,
                 EmployeeName = d.EmployeeName,
+                EmployeeColorSlot = d.EmployeeColorSlot,
                 Date = d.Date,
                 Amount = d.Amount,
             });

@@ -46,6 +46,7 @@ export interface Employee {
   weeklyHoursLogged: number;
   resolvedWeeklyTarget?: number | null;
   isDisabled: boolean;
+  colorSlot: number;
 }
 
 export interface EmployeeTarget {
@@ -70,6 +71,7 @@ export interface AdminVacationDay {
   id: number;
   userId: string;
   employeeName: string;
+  employeeColorSlot: number;
   vacationTypeId: number;
   vacationTypeName: string;
   vacationTypeColor?: string;

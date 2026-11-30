@@ -85,15 +85,18 @@ const vacationsByDate = computed(() => {
     if (!map.has(d.date)) map.set(d.date, []);
     map.get(d.date)!.push(d);
   }
+  for (const entries of map.values()) {
+    entries.sort((a, b) => a.employeeName.localeCompare(b.employeeName));
+  }
   return map;
 });
 
 const legendEmployees = computed(() => {
-  const byUser = new Map<string, string>();
-  for (const d of vacationDays.value) byUser.set(d.userId, d.employeeName);
-  return [...byUser.entries()]
-    .map(([userId, name]) => ({ userId, name }))
-    .sort((a, b) => a.name.localeCompare(b.name));
+  const byUser = new Map<string, { userId: string; name: string; colorSlot: number }>();
+  for (const d of vacationDays.value) {
+    byUser.set(d.userId, { userId: d.userId, name: d.employeeName, colorSlot: d.employeeColorSlot });
+  }
+  return [...byUser.values()].sort((a, b) => a.name.localeCompare(b.name));
 });
 
 const holidaysByDate = computed(() => {
@@ -110,14 +113,17 @@ const selectedEntries = computed(() =>
   selectedIso.value ? (vacationsByDate.value.get(selectedIso.value) ?? []) : []
 );
 
+const isSelectable = (iso: string) => vacationsByDate.value.has(iso) || holidaysByDate.value.has(iso);
+
 const selectDay = (iso: string) => {
-  if (!vacationsByDate.value.has(iso)) { selectedIso.value = null; return; }
+  if (!isSelectable(iso)) { selectedIso.value = null; return; }
   selectedIso.value = selectedIso.value === iso ? null : iso;
 };
 
 const selectedLabel = computed(() => {
   if (!selectedIso.value) return "";
-  return new Date(selectedIso.value).toLocaleDateString(undefined, {
+  // "YYYY-MM-DD" alone parses as UTC midnight, which is the previous day west of UTC.
+  return new Date(`${selectedIso.value}T00:00:00`).toLocaleDateString(undefined, {
     weekday: "long", day: "numeric", month: "long", year: "numeric",
   });
 });
@@ -137,21 +143,27 @@ const fetchHolidaysForYear = async (year: number) => {
   }
 };
 
+// Ignore responses for months the user already navigated away from.
+let latestRequest = 0;
+
 const fetchVacationDays = async () => {
+  const request = ++latestRequest;
   loading.value = true;
   try {
-    vacationDays.value = await vacationService.getTeamVacationDays({
+    const days = await vacationService.getTeamVacationDays({
       year: currentMonth.value.getFullYear(),
       month: currentMonth.value.getMonth() + 1,
     });
+    if (request === latestRequest) vacationDays.value = days;
   } catch {
-    toast.error("Failed to load team vacation data");
+    if (request === latestRequest) toast.error("Failed to load team vacation data");
   } finally {
-    loading.value = false;
+    if (request === latestRequest) loading.value = false;
   }
 };
 
 watch(currentMonth, (d) => {
+  selectedIso.value = null;
   fetchVacationDays();
   fetchHolidaysForYear(d.getFullYear());
 });
@@ -193,7 +205,7 @@ const MAX_VISIBLE = 3;
         >
           <span
             class="w-2.5 h-2.5 rounded-full shrink-0 ring-1 ring-black/10"
-            :style="{ backgroundColor: employeeColor(employee.userId) }"
+            :style="{ backgroundColor: employeeColor(employee.colorSlot) }"
           />
           {{ employee.name }}
         </span>
@@ -223,7 +235,7 @@ const MAX_VISIBLE = 3;
       <!-- Loading skeleton -->
       <div v-if="loading" class="grid grid-cols-7">
         <div
-          v-for="i in 35"
+          v-for="i in 42"
           :key="i"
           class="border-b border-r border-slate-100 dark:border-slate-800/60 min-h-24 p-1.5"
         >
@@ -240,7 +252,7 @@ const MAX_VISIBLE = 3;
             !cell.isCurrentMonth && 'bg-slate-50/60 dark:bg-slate-900/40',
             cell.isToday && 'bg-primary/10',
             selectedIso === cell.iso ? 'ring-2 ring-inset ring-primary' : '',
-            vacationsByDate.has(cell.iso)
+            isSelectable(cell.iso)
               ? 'cursor-pointer hover:bg-slate-50 dark:hover:bg-slate-800/40'
               : 'cursor-default',
           ]"
@@ -273,8 +285,8 @@ const MAX_VISIBLE = 3;
               v-for="entry in vacationsByDate.get(cell.iso)!.slice(0, MAX_VISIBLE)"
               :key="entry.id"
               :style="{
-                backgroundColor: employeeColorWash(entry.userId),
-                borderLeftColor: employeeColor(entry.userId),
+                backgroundColor: employeeColorWash(entry.employeeColorSlot),
+                borderLeftColor: employeeColor(entry.employeeColorSlot),
               }"
               class="text-[10px] leading-tight truncate rounded px-1 py-0.5 mb-0.5 border-l-2 text-slate-700 dark:text-slate-200"
             >
@@ -300,7 +312,7 @@ const MAX_VISIBLE = 3;
       leave-from-class="opacity-100"
       leave-to-class="opacity-0"
     >
-      <div v-if="selectedIso && selectedEntries.length" class="mt-4 card p-4">
+      <div v-if="selectedIso && isSelectable(selectedIso)" class="mt-4 card p-4">
         <div class="flex items-center justify-between mb-3">
           <h3 class="text-sm font-semibold text-slate-700 dark:text-slate-300 capitalize">
             {{ selectedLabel }}
@@ -311,13 +323,13 @@ const MAX_VISIBLE = 3;
         </div>
         <div
           v-if="selectedIso && holidaysByDate.has(selectedIso)"
-          class="flex items-center gap-2 mb-3 px-2.5 py-1.5 rounded-lg bg-amber-50 dark:bg-amber-950/30"
+          :class="['flex items-center gap-2 px-2.5 py-1.5 rounded-lg bg-amber-50 dark:bg-amber-950/30', selectedEntries.length && 'mb-3']"
         >
           <span class="text-xs text-amber-700 dark:text-amber-300 font-medium">
             🎉 {{ holidaysByDate.get(selectedIso)!.name }}
           </span>
         </div>
-        <div class="divide-y divide-slate-100 dark:divide-slate-800">
+        <div v-if="selectedEntries.length" class="divide-y divide-slate-100 dark:divide-slate-800">
           <div
             v-for="entry in selectedEntries"
             :key="entry.id"
@@ -325,7 +337,7 @@ const MAX_VISIBLE = 3;
           >
             <div
               class="w-2.5 h-2.5 rounded-full shrink-0 ring-1 ring-black/10"
-              :style="{ backgroundColor: employeeColor(entry.userId) }"
+              :style="{ backgroundColor: employeeColor(entry.employeeColorSlot) }"
             />
             <span class="flex-1 text-sm font-medium text-slate-900 dark:text-slate-100">{{ entry.employeeName }}</span>
             <span v-if="entry.vacationTypeName" class="text-xs text-slate-500 dark:text-slate-400">{{ entry.vacationTypeName }}</span>

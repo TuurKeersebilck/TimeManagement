@@ -6,6 +6,7 @@ import { ChevronLeftIcon, ChevronRightIcon, XIcon } from "lucide-vue-next";
 import { vacationService, type TeamVacationDay } from "@/services/vacationService";
 import { holidayService, type PublicHoliday } from "@/services/holidayService";
 import { employeeColor, employeeColorWash } from "@/lib/employeeColors";
+import { useAppToast } from "@/composables/useAppToast";
 
 const props = defineProps<{
   open: boolean;
@@ -19,21 +20,25 @@ const overlayYear = ref(new Date().getFullYear());
 
 // ─── Data ──────────────────────────────────────────────────────────────────────
 
+const toast = useAppToast();
 const vacationDays = ref<TeamVacationDay[]>([]);
 const holidayList = ref<PublicHoliday[]>([]);
 
+// Ignore responses for years the user already navigated away from.
+let latestRequest = 0;
+
 async function fetchYear(year: number) {
-  try {
-    const [days, holidays] = await Promise.all([
-      vacationService.getTeamVacationDays({ year }),
-      holidayService.getHolidays(year),
-    ]);
-    vacationDays.value = days;
-    holidayList.value = holidays;
-  } catch {
-    vacationDays.value = [];
-    holidayList.value = [];
-  }
+  const request = ++latestRequest;
+  const [days, holidays] = await Promise.allSettled([
+    vacationService.getTeamVacationDays({ year }),
+    holidayService.getHolidays(year),
+  ]);
+  if (request !== latestRequest) return;
+
+  vacationDays.value = days.status === "fulfilled" ? days.value : [];
+  // Holidays are non-critical (same as the month view): fail silently.
+  holidayList.value = holidays.status === "fulfilled" ? holidays.value : [];
+  if (days.status === "rejected") toast.error("Failed to load team vacation data");
 }
 
 watch(
@@ -50,6 +55,9 @@ const vacationsByDate = computed(() => {
     if (!map.has(d.date)) map.set(d.date, []);
     map.get(d.date)!.push(d);
   }
+  for (const entries of map.values()) {
+    entries.sort((a, b) => a.employeeName.localeCompare(b.employeeName));
+  }
   return map;
 });
 
@@ -60,11 +68,11 @@ const holidaysByDate = computed(() => {
 });
 
 const legendEmployees = computed(() => {
-  const byUser = new Map<string, string>();
-  for (const d of vacationDays.value) byUser.set(d.userId, d.employeeName);
-  return [...byUser.entries()]
-    .map(([userId, name]) => ({ userId, name }))
-    .sort((a, b) => a.name.localeCompare(b.name));
+  const byUser = new Map<string, { userId: string; name: string; colorSlot: number }>();
+  for (const d of vacationDays.value) {
+    byUser.set(d.userId, { userId: d.userId, name: d.employeeName, colorSlot: d.employeeColorSlot });
+  }
+  return [...byUser.values()].sort((a, b) => a.name.localeCompare(b.name));
 });
 
 // ─── Calendar grid ─────────────────────────────────────────────────────────────
@@ -126,11 +134,20 @@ const overlayMonths = computed<MiniCalMonth[]>(() => {
 
 // ─── Vacation cell helpers ─────────────────────────────────────────────────────
 
+const MAX_DOTS = 4;
+
+// One person off: tint the day in their color. Several: a neutral tint plus a
+// dot per person (see the template), so a busy day doesn't pass for one person's.
 function vacationCellStyle(iso: string): Record<string, string> {
   const entries = vacationsByDate.value.get(iso);
   if (!entries?.length) return {};
-  const userId = entries[0].userId;
-  return { backgroundColor: employeeColorWash(userId), borderLeft: `2px solid ${employeeColor(userId)}` };
+  if (entries.length > 1) return {};
+  const slot = entries[0].employeeColorSlot;
+  return { backgroundColor: employeeColorWash(slot), borderLeft: `2px solid ${employeeColor(slot)}` };
+}
+
+function isMultiPersonDay(iso: string): boolean {
+  return (vacationsByDate.value.get(iso)?.length ?? 0) > 1;
 }
 </script>
 
@@ -172,7 +189,7 @@ function vacationCellStyle(iso: string): Record<string, string> {
               >
                 <span
                   class="w-2.5 h-2.5 rounded-full shrink-0 ring-1 ring-black/10"
-                  :style="{ backgroundColor: employeeColor(employee.userId) }"
+                  :style="{ backgroundColor: employeeColor(employee.colorSlot) }"
                 />
                 {{ employee.name }}
               </span>
@@ -226,10 +243,22 @@ function vacationCellStyle(iso: string): Record<string, string> {
                             cell.isToday && 'bg-primary text-primary-foreground font-bold',
                             !cell.isToday && holidaysByDate.has(cell.iso) && !vacationsByDate.has(cell.iso) && 'bg-amber-100 dark:bg-amber-950/40 text-amber-700 dark:text-amber-300',
                             !cell.isToday && !vacationsByDate.has(cell.iso) && !holidaysByDate.has(cell.iso) && 'text-card-foreground',
+                            !cell.isToday && isMultiPersonDay(cell.iso) && 'bg-slate-200/70 dark:bg-slate-700/50 text-card-foreground',
                           ]"
                           :style="!cell.isToday && vacationsByDate.has(cell.iso) ? vacationCellStyle(cell.iso) : undefined"
                         >
                           {{ cell.day }}
+                          <span
+                            v-if="isMultiPersonDay(cell.iso)"
+                            class="absolute bottom-0.5 left-1/2 -translate-x-1/2 flex gap-px"
+                          >
+                            <span
+                              v-for="entry in vacationsByDate.get(cell.iso)!.slice(0, MAX_DOTS)"
+                              :key="entry.id"
+                              class="w-1 h-1 rounded-full"
+                              :style="{ backgroundColor: employeeColor(entry.employeeColorSlot) }"
+                            />
+                          </span>
                         </div>
                       </TooltipTrigger>
                       <TooltipContent
@@ -248,7 +277,7 @@ function vacationCellStyle(iso: string): Record<string, string> {
                         >
                           <span
                             class="w-1.5 h-1.5 rounded-full shrink-0 inline-block"
-                            :style="{ backgroundColor: employeeColor(entry.userId) }"
+                            :style="{ backgroundColor: employeeColor(entry.employeeColorSlot) }"
                           />
                           {{ entry.employeeName.split(" ")[0] }}<template v-if="entry.vacationTypeName"> · {{ entry.vacationTypeName }}</template><span v-if="entry.amount === 0.5"> ½</span>
                         </p>
