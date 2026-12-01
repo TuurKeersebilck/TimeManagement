@@ -460,6 +460,21 @@ public class WorkSessionServiceTests(PostgresFixture fixture) : DatabaseTestBase
     }
 
     [Fact]
+    public async Task GetSummaries_DeductTheMinimumBreakWhenNoneWasLogged()
+    {
+        // Must match the overtime balance and payroll export, which deduct it too (#369).
+        var user = await ArrangeUserAsync();
+        Db.AddConfiguration(minimumBreakMinutes: 30);
+        var date = new DateOnly(2026, 3, 2);
+        Db.AddClosedSession(user.Id, date, TimeSpan.FromHours(9), new TimeSpan(17, 30, 0));
+        await Db.SaveChangesAsync();
+
+        var summary = Assert.Single(await NewService().GetSummariesAsync(user.Id, date, date));
+
+        Assert.Equal(8.0, summary.TotalWorkedHours, 3);
+    }
+
+    [Fact]
     public async Task GetSummaries_OmitsInvalidatedSessions()
     {
         var user = await ArrangeUserAsync();

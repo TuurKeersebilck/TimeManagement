@@ -1,3 +1,4 @@
+using TimeManagementBackend.Helpers;
 using Microsoft.EntityFrameworkCore;
 using TimeManagementBackend.Exceptions;
 using TimeManagementBackend.Models;
@@ -50,6 +51,39 @@ public class AdminServiceTests(PostgresFixture fixture) : DatabaseTestBase(fixtu
         Assert.Equal("Emma Employee", summary.EmployeeName);
         Assert.Equal(9.0, summary.TotalHours, 3); // 8h net + 1h
         Assert.Equal(2, summary.Sessions.Count);
+    }
+
+    [Fact]
+    public async Task DaySummaries_DeductTheMinimumBreakOncePerDayWhenNoneWasLogged()
+    {
+        // Same figure as the payroll export (#369): split shift, no break, 30 min minimum.
+        var user = await ArrangeMondayOnlyEmployeeAsync();
+        Db.AddConfiguration(minimumBreakMinutes: 30);
+        Db.AddClosedSession(user.Id, Monday, TimeSpan.FromHours(8), TimeSpan.FromHours(12));
+        Db.AddClosedSession(user.Id, Monday, TimeSpan.FromHours(13), new TimeSpan(17, 30, 0));
+        await Db.SaveChangesAsync();
+
+        var summary = Assert.Single(await NewService().GetAllDaySummariesAsync());
+
+        Assert.Equal(8.0, summary.TotalHours, 3);
+        Assert.Equal(30, summary.BreakAutoDeductedMinutes);
+        Assert.Equal(8.5, summary.Sessions.Sum(s => s.Hours), 3); // per-session hours stay raw
+    }
+
+    [Fact]
+    public async Task WeeklyHours_DeductTheMinimumBreakPerDay()
+    {
+        var user = await ArrangeMondayOnlyEmployeeAsync();
+        Db.AddConfiguration(minimumBreakMinutes: 30);
+        var (weekStart, _) = TimeCalculationHelper.GetCurrentWeekBounds();
+        Db.AddClosedSession(user.Id, weekStart, TimeSpan.FromHours(9), new TimeSpan(17, 30, 0));
+        await Db.SaveChangesAsync();
+
+        var employee = Assert.Single(await NewService().GetEmployeesAsync(UserRole.Employee));
+        var thisWeek = (await NewService().GetEmployeeWeeklySummaryAsync(user.Id, 1)).Single();
+
+        Assert.Equal(8m, employee.WeeklyHoursLogged);
+        Assert.Equal(8m, thisWeek.HoursLogged);
     }
 
     [Fact]

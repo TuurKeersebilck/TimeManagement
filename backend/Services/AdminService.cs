@@ -32,6 +32,31 @@ public class AdminService(
         return Math.Max(0, raw - breakHours);
     }
 
+    /// <summary>
+    /// Each user's resolved minimum break (per-employee override, else the global default), for
+    /// <see cref="TimeCalculationHelper.CalculateDayWorkedMinutes"/>. Users without an override
+    /// aren't in the dictionary; use <see cref="MinimumBreakFor"/> to read it.
+    /// </summary>
+    private async Task<(Dictionary<string, int?> Overrides, int? Global)> LoadMinimumBreaksAsync(
+        IEnumerable<string> userIds, CancellationToken ct)
+    {
+        var ids = userIds.Distinct().ToList();
+        var config = await _context.AppConfigurations.AsNoTracking().FirstOrDefaultAsync(ct);
+        var overrides = await _context.EmployeeTargets.AsNoTracking()
+            .Where(t => ids.Contains(t.UserId))
+            .ToDictionaryAsync(t => t.UserId, t => TimeCalculationHelper.ResolveMinimumBreakMinutes(t, config), ct);
+        return (overrides, TimeCalculationHelper.ResolveMinimumBreakMinutes(null, config));
+    }
+
+    private static int? MinimumBreakFor((Dictionary<string, int?> Overrides, int? Global) minimumBreaks, string userId)
+        => minimumBreaks.Overrides.TryGetValue(userId, out var m) ? m : minimumBreaks.Global;
+
+    /// <summary>Worked hours of one user's sessions, per day with the minimum-break rule, summed.</summary>
+    private static double SumDailyWorkedHours(IEnumerable<WorkSession> sessions, int? minimumBreakMinutes)
+        => sessions
+            .GroupBy(s => s.Date)
+            .Sum(day => TimeCalculationHelper.CalculateDayWorkedMinutes(day, minimumBreakMinutes).WorkedMinutes) / 60.0;
+
     private static readonly DayOfWeek[] s_weekdays =
         [DayOfWeek.Monday, DayOfWeek.Tuesday, DayOfWeek.Wednesday, DayOfWeek.Thursday, DayOfWeek.Friday];
 
@@ -81,13 +106,18 @@ public class AdminService(
             .Where(d => userIdList.Contains(d.UserId) && dateList.Contains(d.Date))
             .ToListAsync(ct);
 
+        var minimumBreaks = await LoadMinimumBreaksAsync(userIdList, ct);
+
         return sessions
             .GroupBy(s => new { s.UserId, s.Date })
             .Select(g =>
             {
                 var first = g.First();
                 var workDay = workDays.FirstOrDefault(d => d.UserId == g.Key.UserId && d.Date == g.Key.Date);
-                var totalHours = g.Where(s => s.Status == WorkSessionStatus.Closed).Sum(CalcSessionHours);
+                // Same per-day rule as the overtime balance and payroll export, so they reconcile.
+                var (workedMinutes, breakAutoDeductedMinutes) = TimeCalculationHelper.CalculateDayWorkedMinutes(
+                    g, MinimumBreakFor(minimumBreaks, g.Key.UserId));
+                var totalHours = workedMinutes / 60.0;
 
                 return new AdminDaySummaryDto
                 {
@@ -96,6 +126,7 @@ public class AdminService(
                     EmployeeEmail = first.User.Email ?? string.Empty,
                     Date = g.Key.Date,
                     TotalHours = totalHours,
+                    BreakAutoDeductedMinutes = breakAutoDeductedMinutes,
                     Description = workDay?.Description,
                     WorkedFromHome = workDay?.WorkedFromHome ?? false,
                     HasOpenSession = g.Any(s => s.Status == WorkSessionStatus.Open),
@@ -204,8 +235,10 @@ public class AdminService(
         var weekSessions = await _context.WorkSessions
             .AsNoTracking()
             .Include(s => s.Breaks)
-            .Where(s => s.Status == WorkSessionStatus.Closed && s.Date >= weekStart && s.Date <= weekEnd)
+            .Where(s => s.Status != WorkSessionStatus.Invalidated && s.Date >= weekStart && s.Date <= weekEnd)
             .ToListAsync(ct);
+
+        var minimumBreaks = await LoadMinimumBreaksAsync(users.Select(u => u.Id), ct);
 
         var allWorkdayTargets = await _context.WorkdayTargets
             .AsNoTracking()
@@ -213,7 +246,7 @@ public class AdminService(
 
         var weeklyByUser = weekSessions
             .GroupBy(s => s.UserId)
-            .ToDictionary(g => g.Key, g => (decimal)g.Sum(CalcSessionHours));
+            .ToDictionary(g => g.Key, g => (decimal)SumDailyWorkedHours(g, MinimumBreakFor(minimumBreaks, g.Key)));
 
         return users.Select(u =>
         {
@@ -482,8 +515,10 @@ public class AdminService(
         var sessions = await _context.WorkSessions
             .AsNoTracking()
             .Include(s => s.Breaks)
-            .Where(s => s.UserId == userId && s.Status == WorkSessionStatus.Closed && s.Date >= from && s.Date <= to)
+            .Where(s => s.UserId == userId && s.Status != WorkSessionStatus.Invalidated && s.Date >= from && s.Date <= to)
             .ToListAsync(ct);
+
+        var minimumBreakMinutes = MinimumBreakFor(await LoadMinimumBreaksAsync([userId], ct), userId);
 
         var workdayTargets = await _context.WorkdayTargets
             .AsNoTracking()
@@ -493,9 +528,8 @@ public class AdminService(
 
         return weekRanges.Select(w =>
         {
-            var hoursLogged = (decimal)sessions
-                .Where(s => s.Date >= w.Start && s.Date <= w.End)
-                .Sum(CalcSessionHours);
+            var hoursLogged = (decimal)SumDailyWorkedHours(
+                sessions.Where(s => s.Date >= w.Start && s.Date <= w.End), minimumBreakMinutes);
 
             // ISO week number
             var weekNum = (w.Start.DayOfYear - 1) / 7 + 1;

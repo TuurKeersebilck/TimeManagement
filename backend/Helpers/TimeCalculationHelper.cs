@@ -34,6 +34,41 @@ public static class TimeCalculationHelper
     public static int? ResolveMinimumBreakMinutes(EmployeeTarget? employeeTarget, AppConfiguration? config) =>
         employeeTarget?.MinimumBreakMinutes ?? config?.MinimumBreakMinutes;
 
+    /// <summary>
+    /// Worked minutes for one employee's day: each closed session's clock time minus its completed
+    /// breaks. When no break was logged anywhere that day (closed sessions, or a completed break in
+    /// a still-open session) and a minimum break applies, that minimum is deducted once for the day,
+    /// so unrecorded breaks don't inflate the hours. This is the single rule behind every per-day
+    /// figure (overtime balance, payroll, settlements, time logs), so they always agree.
+    /// Open and invalidated sessions contribute no minutes.
+    /// </summary>
+    public static (long WorkedMinutes, int? BreakAutoDeductedMinutes) CalculateDayWorkedMinutes(
+        IEnumerable<WorkSession> daySessions, int? minimumBreakMinutes)
+    {
+        var sessions = daySessions as ICollection<WorkSession> ?? daySessions.ToList();
+        var closedSessions = sessions.Where(s => s.Status == WorkSessionStatus.Closed && s.ClockOut.HasValue).ToList();
+        if (closedSessions.Count == 0) return (0, null);
+
+        long workedMinutes = 0, breakMinutesTotal = 0;
+        foreach (var s in closedSessions)
+        {
+            var breakMinutes = s.Breaks
+                .Where(b => b.BreakEnd != null)
+                .Sum(b => (long)(b.BreakEnd!.Value - b.BreakStart).TotalMinutes);
+            breakMinutesTotal += breakMinutes;
+            workedMinutes += Math.Max(0, (long)(s.ClockOut!.Value - s.ClockIn).TotalMinutes - breakMinutes);
+        }
+
+        // A break taken in today's still-open session counts as "a break was logged".
+        var breakLoggedInOpenSession = sessions
+            .Any(s => s.Status == WorkSessionStatus.Open && s.Breaks.Any(b => b.BreakEnd != null));
+
+        if (breakMinutesTotal == 0 && !breakLoggedInOpenSession && minimumBreakMinutes is > 0)
+            return (Math.Max(0, workedMinutes - minimumBreakMinutes.Value), minimumBreakMinutes.Value);
+
+        return (workedMinutes, null);
+    }
+
     /// <summary>Resolves the effective daily/weekly overtime allowance: the per-employee override, falling back to the global default. Null if neither is set — callers doing arithmetic should treat null as 0.</summary>
     public static (decimal? Daily, decimal? Weekly) ResolveOvertimeAllowances(EmployeeTarget? employeeTarget, AppConfiguration? config) => (
         employeeTarget?.DailyOvertimeAllowanceHours ?? config?.DefaultDailyOvertimeAllowanceHours,
