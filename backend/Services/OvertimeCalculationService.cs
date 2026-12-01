@@ -129,29 +129,10 @@ public class OvertimeCalculationService(AppDbContext db, TimeProvider? clock = n
                     continue;
                 }
 
-                var closedSessions = daySessions.Where(s => s.Status == WorkSessionStatus.Closed).ToList();
-                // A break taken in today's still-open session counts as "a break was logged".
-                var breakLoggedInOpenSession = daySessions
-                    .Any(s => s.Status == WorkSessionStatus.Open && s.Breaks.Any(b => b.BreakEnd != null));
-                var dayBreakMinutes = 0L;
-                foreach (var s in closedSessions)
-                {
-                    var breakMinutes = s.Breaks
-                        .Where(b => b.BreakEnd != null)
-                        .Sum(b => (long)(b.BreakEnd!.Value - b.BreakStart).TotalMinutes);
-                    dayBreakMinutes += breakMinutes;
-                    var sessionMinutes = (long)(s.ClockOut!.Value - s.ClockIn).TotalMinutes - breakMinutes;
-                    dayWorkedMinutes += Math.Max(0, sessionMinutes);
-                }
-
-                // No break was logged anywhere in the day's closed sessions — deduct the
-                // resolved minimum break so unrecorded breaks don't inflate the flex balance.
-                if (closedSessions.Count > 0 && dayBreakMinutes == 0 && !breakLoggedInOpenSession
-                    && minimumBreakMinutes is > 0)
-                {
-                    breakAutoDeductedMinutes = minimumBreakMinutes.Value;
-                    dayWorkedMinutes = Math.Max(0, dayWorkedMinutes - minimumBreakMinutes.Value);
-                }
+                // Deducts the minimum break when none was logged, so unrecorded breaks don't
+                // inflate the flex balance.
+                (dayWorkedMinutes, breakAutoDeductedMinutes) =
+                    TimeCalculationHelper.CalculateDayWorkedMinutes(daySessions, minimumBreakMinutes);
             }
 
             var flexDeltaMinutes = dayWorkedMinutes - targetMinutes;

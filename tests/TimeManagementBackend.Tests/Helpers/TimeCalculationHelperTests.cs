@@ -175,4 +175,75 @@ public class TimeCalculationHelperTests
 
         Assert.Equal(0m, TimeCalculationHelper.ResolveWorkdayTarget(targets, "u1", DayOfWeek.Friday));
     }
+
+    // ── CalculateDayWorkedMinutes ─────────────────────────────────────────────
+
+    private static readonly DateOnly Day = new(2026, 3, 2);
+
+    private static WorkSession Session(int fromHour, int toHour, (int Start, int End)? breakMinutesOfHour12 = null,
+        WorkSessionStatus status = WorkSessionStatus.Closed)
+    {
+        var s = new WorkSession
+        {
+            Date = Day,
+            ClockIn = TestAt(fromHour, 0),
+            ClockOut = status == WorkSessionStatus.Open ? null : TestAt(toHour, 0),
+            Status = status,
+        };
+        if (breakMinutesOfHour12 is { } b)
+            s.Breaks.Add(new BreakRecord { BreakStart = TestAt(12, b.Start), BreakEnd = TestAt(12, b.End) });
+        return s;
+    }
+
+    private static DateTimeOffset TestAt(int hour, int minute) =>
+        new(Day.Year, Day.Month, Day.Day, hour, minute, 0, TimeSpan.Zero);
+
+    [Fact]
+    public void DayWorkedMinutes_DeductsTheMinimumOncePerDay_AcrossSplitShifts()
+    {
+        // Two sessions without any break: the minimum applies to the day, not to each session.
+        var result = TimeCalculationHelper.CalculateDayWorkedMinutes([Session(8, 12), Session(13, 17)], 30);
+
+        Assert.Equal(8 * 60 - 30, result.WorkedMinutes);
+        Assert.Equal(30, result.BreakAutoDeductedMinutes);
+    }
+
+    [Fact]
+    public void DayWorkedMinutes_ALoggedBreakInAnySession_SuppressesTheDeduction()
+    {
+        var result = TimeCalculationHelper.CalculateDayWorkedMinutes(
+            [Session(8, 12), Session(13, 17, breakMinutesOfHour12: null), Session(9, 10, (0, 15))], 30);
+
+        Assert.Null(result.BreakAutoDeductedMinutes);
+        Assert.Equal(4 * 60 + 4 * 60 + 60 - 15, result.WorkedMinutes);
+    }
+
+    [Fact]
+    public void DayWorkedMinutes_ABreakInTheStillOpenSession_SuppressesTheDeduction()
+    {
+        var open = Session(13, 0, (0, 10), WorkSessionStatus.Open);
+
+        var result = TimeCalculationHelper.CalculateDayWorkedMinutes([Session(8, 12), open], 30);
+
+        Assert.Equal(4 * 60, result.WorkedMinutes);
+        Assert.Null(result.BreakAutoDeductedMinutes);
+    }
+
+    [Fact]
+    public void DayWorkedMinutes_OnlyAnOpenSession_IsZeroWithoutDeduction()
+    {
+        var result = TimeCalculationHelper.CalculateDayWorkedMinutes(
+            [Session(8, 0, status: WorkSessionStatus.Open)], 30);
+
+        Assert.Equal(0, result.WorkedMinutes);
+        Assert.Null(result.BreakAutoDeductedMinutes);
+    }
+
+    [Fact]
+    public void DayWorkedMinutes_NeverGoesNegative()
+    {
+        var result = TimeCalculationHelper.CalculateDayWorkedMinutes([Session(8, 8)], 30);
+
+        Assert.Equal(0, result.WorkedMinutes);
+    }
 }

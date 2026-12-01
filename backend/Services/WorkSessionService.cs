@@ -313,18 +313,18 @@ public class WorkSessionService(AppDbContext db, IMapper mapper) : IWorkSessionS
 
         var workDayByDate = workDays.ToDictionary(d => d.Date);
 
+        var config = await db.AppConfigurations.AsNoTracking().FirstOrDefaultAsync(ct);
+        var employeeTarget = await db.EmployeeTargets.AsNoTracking().FirstOrDefaultAsync(t => t.UserId == userId, ct);
+        var minimumBreakMinutes = TimeCalculationHelper.ResolveMinimumBreakMinutes(employeeTarget, config);
+
         return sessions
             .GroupBy(s => s.Date)
             .Select(g =>
             {
-                var closed = g.Where(s => s.Status == WorkSessionStatus.Closed).ToList();
-                var totalHours = closed.Sum(s =>
-                {
-                    var breakMinutes = s.Breaks
-                        .Where(b => b.BreakEnd != null)
-                        .Sum(b => (b.BreakEnd!.Value - b.BreakStart).TotalMinutes);
-                    return (s.ClockOut!.Value - s.ClockIn).TotalHours - breakMinutes / 60.0;
-                });
+                // Same per-day rule as the overtime balance and payroll (minimum break deducted
+                // when none was logged), so the day rows and week/month totals match them.
+                var (workedMinutes, _) = TimeCalculationHelper.CalculateDayWorkedMinutes(g, minimumBreakMinutes);
+                var totalHours = workedMinutes / 60.0;
 
                 vacationByDate.TryGetValue(g.Key, out var vacation);
                 workDayByDate.TryGetValue(g.Key, out var workDay);
