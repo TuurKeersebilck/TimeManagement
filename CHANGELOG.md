@@ -1,5 +1,17 @@
 # Changelog
 
+## [v0.8.1] - 2026-12-01
+
+### Improvements
+
+- The team calendar is easier to read. Every employee now has their own color from a palette of 12, kept when they log in again or on another device, so two people no longer share a color by chance. Names are sorted alphabetically everywhere on the calendar, and people whose account is disabled no longer show up.
+- In the year view, a day when several people are off shows a dot per person instead of only the first person's color.
+
+### Bug Fixes
+
+- Worked hours on screen didn't match the payroll export on days without a logged break. When a minimum break is set, the export, settlements and flex balance already deduct it on those days, but the time-tracking page, its week and month totals, All Time Logs, the Employees page and the weekly hours chart showed the hours without it. For example, five days of 8h30 without a break showed 42h30 on screen and 40h in the export. Everything now shows the same hours, and on All Time Logs hovering the hours shows when a minimum break was deducted. The live timer for today still counts every minute until the day is over.
+- On the team calendar, a day with only a public holiday can be opened again, the selected day is cleared when you switch months, and switching months quickly no longer shows the wrong month's data.
+
 ## [v0.8.0] - 2026-11-23
 
 ### New Features
