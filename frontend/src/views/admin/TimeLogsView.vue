@@ -80,6 +80,14 @@ const toast = useAppToast();
 const route = useRoute();
 const { liveHours, isOnBreak } = useLiveHours();
 
+function hoursTitle(log: AdminTimeLog): string | undefined {
+  const parts: string[] = [];
+  if (log.hasOpenSession) parts.push("Still clocked in, running total");
+  if (log.breakAutoDeductedMinutes)
+    parts.push(`No break logged: ${log.breakAutoDeductedMinutes} min minimum break auto-deducted`);
+  return parts.length ? parts.join(". ") : undefined;
+}
+
 const allLogs = ref<AdminTimeLog[]>([]);
 const allVacations = ref<AdminVacationDay[]>([]);
 const allHolidays = ref<PublicHoliday[]>([]);
@@ -604,7 +612,7 @@ onMounted(async () => {
                 <TableCell>
                   <span
                     class="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md text-xs font-semibold bg-primary/10 text-primary"
-                    :title="row.data.hasOpenSession ? 'Still clocked in — running total' : undefined"
+                    :title="hoursTitle(row.data)"
                   >
                     <span
                       v-if="row.data.hasOpenSession"
@@ -751,7 +759,7 @@ onMounted(async () => {
               <TableCell>
                 <span
                   class="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md text-xs font-semibold bg-primary/10 text-primary"
-                  :title="log.hasOpenSession ? 'Still clocked in — running total' : undefined"
+                  :title="hoursTitle(log)"
                 >
                   <span
                     v-if="log.hasOpenSession"
