@@ -267,7 +267,9 @@ const breakElapsedSeconds = computed<number>(() => {
 const completedBreakSecondsToday = computed<number>(() => {
   const status = today.value;
   if (!status) return 0;
-  const sessions = status.openSession ? [...status.closedSessions, status.openSession] : status.closedSessions;
+  // Same day as the server counts: the open session's date (closed sessions are loaded by UTC date).
+  const date = status.openSession?.date;
+  const sessions = [...status.closedSessions.filter((s) => s.date === date), ...(status.openSession ? [status.openSession] : [])];
   return sessions
     .flatMap((s) => s.breaks)
     .filter((b) => b.breakEnd)
@@ -537,7 +539,7 @@ async function handleEndBreak() {
       (anyErr?.response as Record<string, unknown>)?.data as Record<string, unknown> | undefined;
     if (data?.code === "BREAK_TOO_SHORT") {
       toast.error(
-        `Break too short — ${data.elapsedMinutes} / ${data.requiredMinutes} min elapsed`
+        `Minimum break not reached: ${data.elapsedMinutes} / ${data.requiredMinutes} min taken today`
       );
     } else {
       toast.error(extractApiError(err, "Failed to end break"));

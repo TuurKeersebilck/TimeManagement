@@ -202,9 +202,9 @@ public class WorkSessionService(AppDbContext db, IMapper mapper) : IWorkSessionS
 
             if (minimumMinutes is > 0)
             {
-                // The minimum is a daily total, matching how CalculateDayWorkedMinutes deducts it:
-                // breaks already completed today (in this or an earlier closed session) count toward
-                // it, so a second break after a full lunch isn't locked for another full minimum.
+                // The minimum applies to the day's total break time, not to each break: breaks
+                // already completed today (in this or an earlier closed session) count toward it,
+                // so a second break after a full lunch isn't locked for another full minimum.
                 var earlierBreaks = await db.WorkSessions
                     .Where(s => s.UserId == userId && s.Date == session.Date && s.Id != session.Id
                                 && s.Status == WorkSessionStatus.Closed)
