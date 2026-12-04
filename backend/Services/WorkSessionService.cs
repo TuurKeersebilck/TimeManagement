@@ -242,9 +242,11 @@ public class WorkSessionService(AppDbContext db, IMapper mapper) : IWorkSessionS
                 .Include(s => s.Breaks)
                 .FirstOrDefaultAsync(s => s.UserId == userId && s.Status == WorkSessionStatus.Open, ct);
 
-            // Work out the most recent action from the current state.
-            // `effective` is checked against `stamp` too: records created by an approved adjustment
-            // request carry a fresh server stamp but a past effective time, and must not be undoable.
+            // Work out the most recent action from the current state. Only the employee's own clock
+            // actions are undoable, never admin edits or approved adjustment requests: those stamp
+            // records with the exact time, while clock actions stamp them truncated to the minute.
+            // `effective` is checked against `stamp` as a second guard: a live action's effective
+            // time is within the ±5 min client tolerance of its stamp.
             ClockAction lastAction;
             DateTimeOffset stamp, effective;
             Action revert;
@@ -252,11 +254,11 @@ public class WorkSessionService(AppDbContext db, IMapper mapper) : IWorkSessionS
             if (openSession != null)
             {
                 var openBreak = openSession.Breaks.FirstOrDefault(b => b.BreakEnd == null);
+                // Breaks in a session run one after another, so the highest id ended last; stamps
+                // can tie when two breaks end in the same minute.
                 var lastEndedBreak = openSession.Breaks
                     .Where(b => b.BreakEnd != null)
-                    .OrderByDescending(b => b.BreakEndServerStamp)
-                    .ThenByDescending(b => b.BreakEnd)
-                    .FirstOrDefault();
+                    .MaxBy(b => b.Id);
 
                 if (openBreak != null)
                 {
@@ -286,13 +288,18 @@ public class WorkSessionService(AppDbContext db, IMapper mapper) : IWorkSessionS
             }
             else
             {
-                var lastClosed = await db.WorkSessions
+                // Only clock-outs inside the window can qualify; among those, skip records written
+                // by an adjustment, so one approved just now can't hide the employee's own clock-out.
+                var recentlyClosed = await db.WorkSessions
                     .Where(s => s.UserId == userId && s.Status == WorkSessionStatus.Closed
-                                && s.ClockOutServerStamp != null)
+                                && s.ClockOutServerStamp >= windowStart)
+                    .ToListAsync(ct);
+                var lastClosed = recentlyClosed
+                    .Where(s => IsClockActionStamp(s.ClockOutServerStamp!.Value))
                     .OrderByDescending(s => s.ClockOutServerStamp)
                     .ThenByDescending(s => s.Id)
-                    .FirstOrDefaultAsync(ct)
-                    ?? throw new ValidationException("There is nothing to undo.");
+                    .FirstOrDefault()
+                    ?? throw new ValidationException("There is nothing recent to undo.");
 
                 lastAction = ClockAction.ClockOut;
                 stamp = lastClosed.ClockOutServerStamp!.Value;
@@ -307,8 +314,8 @@ public class WorkSessionService(AppDbContext db, IMapper mapper) : IWorkSessionS
 
             if (lastAction != action)
                 throw new ValidationException("That is no longer your most recent action, so it can't be undone.");
-            // A live action's effective time is within ±5 min of its minute-truncated stamp.
-            if (stamp < windowStart || Math.Abs((effective - stamp).TotalMinutes) > AllowedDeltaMinutes + 1)
+            if (stamp < windowStart || !IsClockActionStamp(stamp)
+                || Math.Abs((effective - stamp).TotalMinutes) > AllowedDeltaMinutes + 1)
                 throw new ValidationException("Too late to undo. Request a time adjustment instead.");
 
             revert();
@@ -511,6 +518,12 @@ public class WorkSessionService(AppDbContext db, IMapper mapper) : IWorkSessionS
     }
 
     // ── Helpers ────────────────────────────────────────────────────────────────
+
+    /// <summary>
+    /// Whether a server stamp came from the employee's own clock action, which always truncates it
+    /// to the minute (adjustment requests and admin edits stamp the exact time).
+    /// </summary>
+    private static bool IsClockActionStamp(DateTimeOffset stamp) => stamp.UtcTicks % TimeSpan.TicksPerMinute == 0;
 
     private static DateTimeOffset TruncateToMinute(DateTimeOffset dt) =>
         new DateTimeOffset(dt.Year, dt.Month, dt.Day, dt.Hour, dt.Minute, 0, TimeSpan.Zero);

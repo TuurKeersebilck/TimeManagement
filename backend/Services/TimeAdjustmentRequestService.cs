@@ -306,6 +306,8 @@ public class TimeAdjustmentRequestService(
         // BreakRecords cascade via the required FK (ReferentialAction.Cascade in migration).
         db.WorkSessions.RemoveRange(existing.Where(s => !snapshotSessionIds.Contains(s.Id)));
 
+        // Keep this untruncated: WorkSessionService.UndoActionAsync tells the employee's own clock
+        // actions (stamped to the whole minute) apart from records written here by that difference.
         var now = DateTimeOffset.UtcNow;
 
         foreach (var sessionDto in snapshot.Sessions)

@@ -464,11 +464,17 @@ watch(
 
 async function handleClockIn() {
   acting.value = "clockIn";
+  // Clock-in overwrites the day's WFH flag; an undo puts back what was planned before.
+  const plannedDay = today.value?.workDay;
+  const plannedWfh =
+    plannedDay && plannedDay.date === localDateString(new Date())
+      ? { date: plannedDay.date, workedFromHome: plannedDay.workedFromHome }
+      : null;
   try {
     await workSessionService.clockIn(minuteOffset.value, wfh.value);
     await refreshAll();
     minuteOffset.value = 0;
-    toast.successWithUndo("Clocked in", () => handleUndo("ClockIn"));
+    toast.successWithUndo("Clocked in", () => handleUndo("ClockIn", plannedWfh));
   } catch (err) {
     toast.error(extractApiError(err, "Failed to clock in"));
   } finally {
@@ -534,17 +540,29 @@ async function handleEndBreak() {
   }
 }
 
-async function handleUndo(action: ClockAction) {
-  if (acting.value != null) return;
+async function handleUndo(
+  action: ClockAction,
+  plannedWfh: { date: string; workedFromHome: boolean } | null = null
+) {
+  // The toast closes on click, so say why nothing happened instead of dropping it silently.
+  if (acting.value != null) {
+    toast.error("Could not undo", "Another action was still in progress. Try again.");
+    return;
+  }
   acting.value = "undo";
   try {
     await workSessionService.undo(action);
+    if (plannedWfh) {
+      await workSessionService.updateDay(plannedWfh.date, { workedFromHome: plannedWfh.workedFromHome });
+    }
     await refreshAll();
     minuteOffset.value = 0;
     if (action === "ClockIn") resetWfh();
     toast.success("Undone");
   } catch (err) {
     toast.error(extractApiError(err, "Could not undo"));
+    // Usually the state changed elsewhere (another tab or device): show what the server has.
+    await refreshToday();
   } finally {
     acting.value = null;
   }
