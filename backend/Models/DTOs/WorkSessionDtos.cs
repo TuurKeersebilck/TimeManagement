@@ -35,6 +35,19 @@ public class EndBreakDto
     public DateTimeOffset? RecordedAt { get; set; }
 }
 
+/// <summary>A clock action the employee can undo shortly after taking it.</summary>
+public enum ClockAction { ClockIn, ClockOut, BreakStart, BreakEnd }
+
+public class UndoActionDto
+{
+    /// <summary>
+    /// The action the client means to undo. Must be the employee's most recent clock action,
+    /// so a stale Undo button can never revert something else.
+    /// </summary>
+    [Required]
+    public ClockAction? Action { get; set; }
+}
+
 public class UpdateWorkDayDto
 {
     [MaxLength(1000)]

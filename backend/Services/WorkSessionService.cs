@@ -221,6 +221,107 @@ public class WorkSessionService(AppDbContext db, IMapper mapper) : IWorkSessionS
         }
     }
 
+    // ── Undo ───────────────────────────────────────────────────────────────────
+
+    /// <summary>
+    /// Reverts the employee's most recent clock action if it is <paramref name="action"/> and was
+    /// taken in the current or previous minute (server stamps are minute-truncated, so the window
+    /// is 1–2 minutes). Meant for fat-fingered taps; older mistakes go through adjustment requests.
+    /// A started break is deleted rather than ended, so a few-second "break" can't count as the
+    /// day's logged break and skip the automatic minimum-break deduction.
+    /// </summary>
+    public async Task UndoActionAsync(string userId, ClockAction action, CancellationToken ct = default)
+    {
+        var windowStart = TruncateToMinute(DateTimeOffset.UtcNow).AddMinutes(-1);
+
+        await using var tx = await db.Database.BeginTransactionAsync(
+            System.Data.IsolationLevel.Serializable, ct);
+        try
+        {
+            var openSession = await db.WorkSessions
+                .Include(s => s.Breaks)
+                .FirstOrDefaultAsync(s => s.UserId == userId && s.Status == WorkSessionStatus.Open, ct);
+
+            // Work out the most recent action from the current state.
+            // `effective` is checked against `stamp` too: records created by an approved adjustment
+            // request carry a fresh server stamp but a past effective time, and must not be undoable.
+            ClockAction lastAction;
+            DateTimeOffset stamp, effective;
+            Action revert;
+
+            if (openSession != null)
+            {
+                var openBreak = openSession.Breaks.FirstOrDefault(b => b.BreakEnd == null);
+                var lastEndedBreak = openSession.Breaks
+                    .Where(b => b.BreakEnd != null)
+                    .OrderByDescending(b => b.BreakEndServerStamp)
+                    .ThenByDescending(b => b.BreakEnd)
+                    .FirstOrDefault();
+
+                if (openBreak != null)
+                {
+                    lastAction = ClockAction.BreakStart;
+                    stamp = openBreak.BreakStartServerStamp;
+                    effective = openBreak.BreakStart;
+                    revert = () => db.BreakRecords.Remove(openBreak);
+                }
+                else if (lastEndedBreak != null)
+                {
+                    lastAction = ClockAction.BreakEnd;
+                    stamp = lastEndedBreak.BreakEndServerStamp!.Value;
+                    effective = lastEndedBreak.BreakEnd!.Value;
+                    revert = () =>
+                    {
+                        lastEndedBreak.BreakEnd = null;
+                        lastEndedBreak.BreakEndServerStamp = null;
+                    };
+                }
+                else
+                {
+                    lastAction = ClockAction.ClockIn;
+                    stamp = openSession.ClockInServerStamp;
+                    effective = openSession.ClockIn;
+                    revert = () => db.WorkSessions.Remove(openSession);
+                }
+            }
+            else
+            {
+                var lastClosed = await db.WorkSessions
+                    .Where(s => s.UserId == userId && s.Status == WorkSessionStatus.Closed
+                                && s.ClockOutServerStamp != null)
+                    .OrderByDescending(s => s.ClockOutServerStamp)
+                    .ThenByDescending(s => s.Id)
+                    .FirstOrDefaultAsync(ct)
+                    ?? throw new ValidationException("There is nothing to undo.");
+
+                lastAction = ClockAction.ClockOut;
+                stamp = lastClosed.ClockOutServerStamp!.Value;
+                effective = lastClosed.ClockOut!.Value;
+                revert = () =>
+                {
+                    lastClosed.ClockOut = null;
+                    lastClosed.ClockOutServerStamp = null;
+                    lastClosed.Status = WorkSessionStatus.Open;
+                };
+            }
+
+            if (lastAction != action)
+                throw new ValidationException("That is no longer your most recent action, so it can't be undone.");
+            // A live action's effective time is within ±5 min of its minute-truncated stamp.
+            if (stamp < windowStart || Math.Abs((effective - stamp).TotalMinutes) > AllowedDeltaMinutes + 1)
+                throw new ValidationException("Too late to undo. Request a time adjustment instead.");
+
+            revert();
+            await db.SaveChangesAsync(ct);
+            await tx.CommitAsync(ct);
+        }
+        catch
+        {
+            await tx.RollbackAsync(ct);
+            throw;
+        }
+    }
+
     // ── Read endpoints ─────────────────────────────────────────────────────────
 
     public async Task<TodayStatusDto> GetTodayAsync(string userId, CancellationToken ct = default)

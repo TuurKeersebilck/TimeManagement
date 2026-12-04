@@ -8,6 +8,7 @@ public interface IWorkSessionService
     Task<WorkSessionDto> ClockOutAsync(string userId, ClockOutDto dto, CancellationToken ct = default);
     Task<BreakRecordDto> StartBreakAsync(string userId, StartBreakDto dto, CancellationToken ct = default);
     Task<BreakRecordDto> EndBreakAsync(string userId, EndBreakDto dto, CancellationToken ct = default);
+    Task UndoActionAsync(string userId, ClockAction action, CancellationToken ct = default);
 
     Task<TodayStatusDto> GetTodayAsync(string userId, CancellationToken ct = default);
     Task<TodayLiveDto?> GetTodayLiveAsync(string userId, CancellationToken ct = default);

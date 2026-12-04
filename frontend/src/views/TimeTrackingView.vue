@@ -8,6 +8,7 @@ import {
   type OvertimeResultDto,
   type WorkSessionDto,
   type BreakRecordDto,
+  type ClockAction,
 } from "@/services/workSessionService";
 import {
   adjustmentRequestService,
@@ -82,7 +83,7 @@ const summaries = ref<WorkDaySummaryDto[]>([]);
 const overtime = ref<OvertimeResultDto | null>(null);
 const loadingToday = ref(false);
 const loadingSummaries = ref(false);
-const acting = ref<"clockIn" | "clockOut" | "startBreak" | "endBreak" | null>(null);
+const acting = ref<"clockIn" | "clockOut" | "startBreak" | "endBreak" | "undo" | null>(null);
 
 const minuteOffset = ref(0);
 const description = ref("");
@@ -467,7 +468,7 @@ async function handleClockIn() {
     await workSessionService.clockIn(minuteOffset.value, wfh.value);
     await refreshAll();
     minuteOffset.value = 0;
-    toast.success("Clocked in");
+    toast.successWithUndo("Clocked in", () => handleUndo("ClockIn"));
   } catch (err) {
     toast.error(extractApiError(err, "Failed to clock in"));
   } finally {
@@ -487,7 +488,7 @@ async function handleClockOut() {
     description.value = "";
     descriptionStatus.value = "idle";
     resetWfh();
-    toast.success("Clocked out");
+    toast.successWithUndo("Clocked out", () => handleUndo("ClockOut"));
   } catch (err) {
     toast.error(extractApiError(err, "Failed to clock out"));
   } finally {
@@ -501,7 +502,7 @@ async function handleStartBreak() {
     await workSessionService.startBreak(minuteOffset.value);
     await refreshToday();
     minuteOffset.value = 0;
-    toast.success("Break started");
+    toast.successWithUndo("Break started", () => handleUndo("BreakStart"));
   } catch (err) {
     toast.error(extractApiError(err, "Failed to start break"));
   } finally {
@@ -515,7 +516,7 @@ async function handleEndBreak() {
     await workSessionService.endBreak(minuteOffset.value);
     await refreshToday();
     minuteOffset.value = 0;
-    toast.success("Break ended");
+    toast.successWithUndo("Break ended", () => handleUndo("BreakEnd"));
   } catch (err: unknown) {
     // Structured BREAK_TOO_SHORT error
     const anyErr = err as Record<string, unknown>;
@@ -528,6 +529,22 @@ async function handleEndBreak() {
     } else {
       toast.error(extractApiError(err, "Failed to end break"));
     }
+  } finally {
+    acting.value = null;
+  }
+}
+
+async function handleUndo(action: ClockAction) {
+  if (acting.value != null) return;
+  acting.value = "undo";
+  try {
+    await workSessionService.undo(action);
+    await refreshAll();
+    minuteOffset.value = 0;
+    if (action === "ClockIn") resetWfh();
+    toast.success("Undone");
+  } catch (err) {
+    toast.error(extractApiError(err, "Could not undo"));
   } finally {
     acting.value = null;
   }
