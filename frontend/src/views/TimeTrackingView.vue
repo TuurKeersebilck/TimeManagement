@@ -263,10 +263,24 @@ const breakElapsedSeconds = computed<number>(() => {
   return Math.max(0, (now.value.getTime() - new Date(openBreak.value.breakStart).getTime()) / 1_000);
 });
 
+// Breaks already finished today count toward the minimum: it's a daily total, not per break.
+const completedBreakSecondsToday = computed<number>(() => {
+  const status = today.value;
+  if (!status) return 0;
+  const sessions = status.openSession ? [...status.closedSessions, status.openSession] : status.closedSessions;
+  return sessions
+    .flatMap((s) => s.breaks)
+    .filter((b) => b.breakEnd)
+    .reduce(
+      (sum, b) => sum + (new Date(b.breakEnd!).getTime() - new Date(b.breakStart).getTime()) / 1_000,
+      0
+    );
+});
+
 const breakRemainingSeconds = computed<number | null>(() => {
   const minimum = schedule.value?.minimumBreakMinutes;
   if (!minimum || !isOnBreak.value) return null;
-  const remaining = minimum * 60 - breakElapsedSeconds.value;
+  const remaining = minimum * 60 - completedBreakSecondsToday.value - breakElapsedSeconds.value;
   return remaining > 0 ? remaining : 0;
 });
 

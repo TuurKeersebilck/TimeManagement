@@ -202,7 +202,23 @@ public class WorkSessionService(AppDbContext db, IMapper mapper) : IWorkSessionS
 
             if (minimumMinutes is > 0)
             {
-                var elapsed = (int)(effectiveTime - openBreak.BreakStart).TotalMinutes;
+                // The minimum is a daily total, matching how CalculateDayWorkedMinutes deducts it:
+                // breaks already completed today (in this or an earlier closed session) count toward
+                // it, so a second break after a full lunch isn't locked for another full minimum.
+                var earlierBreaks = await db.WorkSessions
+                    .Where(s => s.UserId == userId && s.Date == session.Date && s.Id != session.Id
+                                && s.Status == WorkSessionStatus.Closed)
+                    .SelectMany(s => s.Breaks)
+                    .Where(b => b.BreakEnd != null)
+                    .Select(b => new { b.BreakStart, b.BreakEnd })
+                    .ToListAsync(ct);
+
+                var completedToday = earlierBreaks.Aggregate(TimeSpan.Zero, (sum, b) => sum + (b.BreakEnd!.Value - b.BreakStart))
+                    + session.Breaks
+                        .Where(b => b.BreakEnd != null)
+                        .Aggregate(TimeSpan.Zero, (sum, b) => sum + (b.BreakEnd!.Value - b.BreakStart));
+
+                var elapsed = (int)(completedToday + (effectiveTime - openBreak.BreakStart)).TotalMinutes;
                 if (elapsed < minimumMinutes.Value)
                     throw new BreakTooShortException(minimumMinutes.Value, Math.Max(0, elapsed));
             }
