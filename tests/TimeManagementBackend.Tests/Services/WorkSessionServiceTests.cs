@@ -339,6 +339,67 @@ public class WorkSessionServiceTests(PostgresFixture fixture) : DatabaseTestBase
         Assert.Null((await NewContext().BreakRecords.SingleAsync()).BreakEnd); // still running
     }
 
+    private static BreakRecord EndedBreak(DateTimeOffset start, int minutes) => new()
+    {
+        BreakStart = start,
+        BreakStartServerStamp = start,
+        BreakEnd = start.AddMinutes(minutes),
+        BreakEndServerStamp = start.AddMinutes(minutes),
+    };
+
+    [Fact]
+    public async Task EndBreak_CountsABreakFromAnEarlierSessionTodayTowardTheMinimum()
+    {
+        // The minimum is per day: after a full lunch in a closed session, a later break can end at once.
+        var user = await ArrangeUserAsync();
+        Db.AddConfiguration(minimumBreakMinutes: 30);
+        var earlier = Db.AddClosedSession(user.Id, Today, TimeSpan.Zero, TimeSpan.FromMinutes(1));
+        earlier.Breaks.Add(EndedBreak(NowToMinute().AddHours(-3), 30));
+        Db.AddOpenSession(user.Id, Today, TimeSpan.Zero);
+        await Db.SaveChangesAsync();
+        await NewService().StartBreakAsync(user.Id, new StartBreakDto());
+
+        await NewService().EndBreakAsync(user.Id, new EndBreakDto());
+
+        Assert.All(await NewContext().BreakRecords.ToListAsync(), b => Assert.NotNull(b.BreakEnd));
+    }
+
+    [Fact]
+    public async Task EndBreak_CountsEarlierBreaksInTheSameSessionTowardTheMinimum()
+    {
+        var user = await ArrangeUserAsync();
+        Db.AddConfiguration(minimumBreakMinutes: 30);
+        var session = Db.AddOpenSession(user.Id, Today, TimeSpan.Zero);
+        session.Breaks.Add(EndedBreak(NowToMinute().AddMinutes(-40), 20));
+        await Db.SaveChangesAsync();
+        await NewService().StartBreakAsync(user.Id, new StartBreakDto());
+
+        var ex = await Assert.ThrowsAsync<BreakTooShortException>(() =>
+            NewService().EndBreakAsync(user.Id, new EndBreakDto()));
+
+        Assert.Equal(20, ex.ElapsedMinutes); // 20 taken earlier + 0 now: 10 still to go
+    }
+
+    [Fact]
+    public async Task EndBreak_IgnoresBreaksFromInvalidatedSessionsAndOtherDays()
+    {
+        var user = await ArrangeUserAsync();
+        Db.AddConfiguration(minimumBreakMinutes: 30);
+        var invalidated = Db.AddClosedSession(user.Id, Today, TimeSpan.Zero, TimeSpan.FromMinutes(1));
+        invalidated.Status = WorkSessionStatus.Invalidated;
+        invalidated.Breaks.Add(EndedBreak(NowToMinute().AddHours(-3), 30));
+        var yesterday = Db.AddClosedSession(user.Id, Today.AddDays(-1), TimeSpan.FromHours(8), TimeSpan.FromHours(17));
+        yesterday.Breaks.Add(EndedBreak(NowToMinute().AddDays(-1), 30));
+        Db.AddOpenSession(user.Id, Today, TimeSpan.Zero);
+        await Db.SaveChangesAsync();
+        await NewService().StartBreakAsync(user.Id, new StartBreakDto());
+
+        var ex = await Assert.ThrowsAsync<BreakTooShortException>(() =>
+            NewService().EndBreakAsync(user.Id, new EndBreakDto()));
+
+        Assert.Equal(0, ex.ElapsedMinutes);
+    }
+
     [Fact]
     public async Task EndBreak_NeverProducesANegativeDuration()
     {
@@ -362,6 +423,157 @@ public class WorkSessionServiceTests(PostgresFixture fixture) : DatabaseTestBase
         var saved = await NewContext().BreakRecords.SingleAsync();
         Assert.Equal(breakStart, saved.BreakEnd);
         Assert.True(saved.BreakEnd >= saved.BreakStart);
+    }
+
+    // ── Undo ──────────────────────────────────────────────────────────────────
+
+    [Fact]
+    public async Task Undo_ClockIn_DeletesTheSession()
+    {
+        var user = await ArrangeUserAsync();
+        await NewService().ClockInAsync(user.Id, new ClockInDto());
+
+        await NewService().UndoActionAsync(user.Id, ClockAction.ClockIn);
+
+        Assert.Empty(await NewContext().WorkSessions.ToListAsync());
+    }
+
+    [Fact]
+    public async Task Undo_BreakStart_DeletesTheBreakInsteadOfEndingIt()
+    {
+        // An ended seconds-long break would count as the day's logged break and skip the
+        // automatic minimum-break deduction.
+        var user = await ArrangeUserAsync();
+        await NewService().ClockInAsync(user.Id, new ClockInDto());
+        await NewService().StartBreakAsync(user.Id, new StartBreakDto());
+
+        await NewService().UndoActionAsync(user.Id, ClockAction.BreakStart);
+
+        Assert.Empty(await NewContext().BreakRecords.ToListAsync());
+        Assert.Equal(WorkSessionStatus.Open, (await NewContext().WorkSessions.SingleAsync()).Status);
+    }
+
+    [Fact]
+    public async Task Undo_BreakEnd_ReopensTheLatestBreakWhenTwoEndedInTheSameMinute()
+    {
+        var user = await ArrangeUserAsync();
+        await NewService().ClockInAsync(user.Id, new ClockInDto());
+        await NewService().StartBreakAsync(user.Id, new StartBreakDto());
+        await NewService().EndBreakAsync(user.Id, new EndBreakDto());
+        await NewService().StartBreakAsync(user.Id, new StartBreakDto());
+        await NewService().EndBreakAsync(user.Id, new EndBreakDto());
+
+        await NewService().UndoActionAsync(user.Id, ClockAction.BreakEnd);
+
+        var breaks = await NewContext().BreakRecords.OrderBy(b => b.Id).ToListAsync();
+        Assert.NotNull(breaks[0].BreakEnd);
+        Assert.Null(breaks[1].BreakEnd);
+    }
+
+    [Fact]
+    public async Task Undo_ClockOut_ReopensTheSession()
+    {
+        var user = await ArrangeUserAsync();
+        await NewService().ClockInAsync(user.Id, new ClockInDto());
+        await NewService().ClockOutAsync(user.Id, new ClockOutDto());
+
+        await NewService().UndoActionAsync(user.Id, ClockAction.ClockOut);
+
+        var session = await NewContext().WorkSessions.SingleAsync();
+        Assert.Equal(WorkSessionStatus.Open, session.Status);
+        Assert.Null(session.ClockOut);
+        Assert.Null(session.ClockOutServerStamp);
+    }
+
+    [Fact]
+    public async Task Undo_RefusesAnActionThatIsNoLongerTheLatest()
+    {
+        var user = await ArrangeUserAsync();
+        await NewService().ClockInAsync(user.Id, new ClockInDto());
+        await NewService().StartBreakAsync(user.Id, new StartBreakDto());
+
+        await Assert.ThrowsAsync<ValidationException>(() =>
+            NewService().UndoActionAsync(user.Id, ClockAction.ClockIn));
+
+        Assert.Single(await NewContext().BreakRecords.ToListAsync());
+    }
+
+    [Fact]
+    public async Task Undo_RefusesAnActionOlderThanTheWindow()
+    {
+        var user = await ArrangeUserAsync();
+        var stamp = NowToMinute().AddMinutes(-3);
+        Db.WorkSessions.Add(new WorkSession
+        {
+            UserId = user.Id, Date = Today, ClockIn = stamp, ClockInServerStamp = stamp,
+            Status = WorkSessionStatus.Open,
+        });
+        await Db.SaveChangesAsync();
+
+        var ex = await Assert.ThrowsAsync<ValidationException>(() =>
+            NewService().UndoActionAsync(user.Id, ClockAction.ClockIn));
+
+        Assert.StartsWith("Too late", ex.Message);
+        Assert.Single(await NewContext().WorkSessions.ToListAsync());
+    }
+
+    [Fact]
+    public async Task Undo_ClockOut_SkipsASessionWrittenByAnAdjustmentJustNow()
+    {
+        // An approval stamps the exact time. It must neither be undoable itself nor hide the
+        // employee's own clock-out from a moment earlier.
+        var user = await ArrangeUserAsync();
+        await NewService().ClockInAsync(user.Id, new ClockInDto());
+        await NewService().ClockOutAsync(user.Id, new ClockOutDto());
+        var exactNow = DateTimeOffset.UtcNow.AddTicks(-17);
+        Db.WorkSessions.Add(new WorkSession
+        {
+            UserId = user.Id, Date = Today.AddDays(-1),
+            ClockIn = exactNow.AddDays(-1), ClockInServerStamp = exactNow,
+            ClockOut = exactNow.AddDays(-1).AddHours(8), ClockOutServerStamp = exactNow,
+            Status = WorkSessionStatus.Closed,
+        });
+        await Db.SaveChangesAsync();
+
+        await NewService().UndoActionAsync(user.Id, ClockAction.ClockOut);
+
+        var sessions = await NewContext().WorkSessions.ToListAsync();
+        Assert.Equal(WorkSessionStatus.Open, sessions.Single(s => s.Date == Today).Status);
+        Assert.Equal(WorkSessionStatus.Closed, sessions.Single(s => s.Date != Today).Status);
+    }
+
+    [Fact]
+    public async Task Undo_ClockOut_RefusesWhenOnlyAnAdjustmentClosedASessionJustNow()
+    {
+        var user = await ArrangeUserAsync();
+        var exactNow = DateTimeOffset.UtcNow.AddTicks(-17);
+        Db.WorkSessions.Add(new WorkSession
+        {
+            UserId = user.Id, Date = Today,
+            ClockIn = exactNow.AddMinutes(-60), ClockInServerStamp = exactNow,
+            ClockOut = exactNow.AddMinutes(-2), ClockOutServerStamp = exactNow,
+            Status = WorkSessionStatus.Closed,
+        });
+        await Db.SaveChangesAsync();
+
+        await Assert.ThrowsAsync<ValidationException>(() =>
+            NewService().UndoActionAsync(user.Id, ClockAction.ClockOut));
+
+        Assert.Equal(WorkSessionStatus.Closed, (await NewContext().WorkSessions.SingleAsync()).Status);
+    }
+
+    [Fact]
+    public async Task Undo_NeverTouchesAnotherUsersRecords()
+    {
+        var user = await ArrangeUserAsync();
+        var other = await ArrangeUserAsync();
+        await NewService().ClockInAsync(user.Id, new ClockInDto());
+        await NewService().ClockOutAsync(user.Id, new ClockOutDto());
+
+        await Assert.ThrowsAsync<ValidationException>(() =>
+            NewService().UndoActionAsync(other.Id, ClockAction.ClockOut));
+
+        Assert.Equal(WorkSessionStatus.Closed, (await NewContext().WorkSessions.SingleAsync()).Status);
     }
 
     // ── Reads ─────────────────────────────────────────────────────────────────

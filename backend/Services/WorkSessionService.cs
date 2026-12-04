@@ -202,7 +202,23 @@ public class WorkSessionService(AppDbContext db, IMapper mapper) : IWorkSessionS
 
             if (minimumMinutes is > 0)
             {
-                var elapsed = (int)(effectiveTime - openBreak.BreakStart).TotalMinutes;
+                // The minimum applies to the day's total break time, not to each break: breaks
+                // already completed today (in this or an earlier closed session) count toward it,
+                // so a second break after a full lunch isn't locked for another full minimum.
+                var earlierBreaks = await db.WorkSessions
+                    .Where(s => s.UserId == userId && s.Date == session.Date && s.Id != session.Id
+                                && s.Status == WorkSessionStatus.Closed)
+                    .SelectMany(s => s.Breaks)
+                    .Where(b => b.BreakEnd != null)
+                    .Select(b => new { b.BreakStart, b.BreakEnd })
+                    .ToListAsync(ct);
+
+                var completedToday = earlierBreaks.Aggregate(TimeSpan.Zero, (sum, b) => sum + (b.BreakEnd!.Value - b.BreakStart))
+                    + session.Breaks
+                        .Where(b => b.BreakEnd != null)
+                        .Aggregate(TimeSpan.Zero, (sum, b) => sum + (b.BreakEnd!.Value - b.BreakStart));
+
+                var elapsed = (int)(completedToday + (effectiveTime - openBreak.BreakStart)).TotalMinutes;
                 if (elapsed < minimumMinutes.Value)
                     throw new BreakTooShortException(minimumMinutes.Value, Math.Max(0, elapsed));
             }
@@ -213,6 +229,114 @@ public class WorkSessionService(AppDbContext db, IMapper mapper) : IWorkSessionS
             await db.SaveChangesAsync(ct);
             await tx.CommitAsync(ct);
             return mapper.Map<BreakRecordDto>(openBreak);
+        }
+        catch
+        {
+            await tx.RollbackAsync(ct);
+            throw;
+        }
+    }
+
+    // ── Undo ───────────────────────────────────────────────────────────────────
+
+    /// <summary>
+    /// Reverts the employee's most recent clock action if it is <paramref name="action"/> and was
+    /// taken in the current or previous minute (server stamps are minute-truncated, so the window
+    /// is 1–2 minutes). Meant for fat-fingered taps; older mistakes go through adjustment requests.
+    /// A started break is deleted rather than ended, so a few-second "break" can't count as the
+    /// day's logged break and skip the automatic minimum-break deduction.
+    /// </summary>
+    public async Task UndoActionAsync(string userId, ClockAction action, CancellationToken ct = default)
+    {
+        var windowStart = TruncateToMinute(DateTimeOffset.UtcNow).AddMinutes(-1);
+
+        await using var tx = await db.Database.BeginTransactionAsync(
+            System.Data.IsolationLevel.Serializable, ct);
+        try
+        {
+            var openSession = await db.WorkSessions
+                .Include(s => s.Breaks)
+                .FirstOrDefaultAsync(s => s.UserId == userId && s.Status == WorkSessionStatus.Open, ct);
+
+            // Work out the most recent action from the current state. Only the employee's own clock
+            // actions are undoable, never admin edits or approved adjustment requests: those stamp
+            // records with the exact time, while clock actions stamp them truncated to the minute.
+            // `effective` is checked against `stamp` as a second guard: a live action's effective
+            // time is within the ±5 min client tolerance of its stamp.
+            ClockAction lastAction;
+            DateTimeOffset stamp, effective;
+            Action revert;
+
+            if (openSession != null)
+            {
+                var openBreak = openSession.Breaks.FirstOrDefault(b => b.BreakEnd == null);
+                // Breaks in a session run one after another, so the highest id ended last; stamps
+                // can tie when two breaks end in the same minute.
+                var lastEndedBreak = openSession.Breaks
+                    .Where(b => b.BreakEnd != null)
+                    .MaxBy(b => b.Id);
+
+                if (openBreak != null)
+                {
+                    lastAction = ClockAction.BreakStart;
+                    stamp = openBreak.BreakStartServerStamp;
+                    effective = openBreak.BreakStart;
+                    revert = () => db.BreakRecords.Remove(openBreak);
+                }
+                else if (lastEndedBreak != null)
+                {
+                    lastAction = ClockAction.BreakEnd;
+                    stamp = lastEndedBreak.BreakEndServerStamp!.Value;
+                    effective = lastEndedBreak.BreakEnd!.Value;
+                    revert = () =>
+                    {
+                        lastEndedBreak.BreakEnd = null;
+                        lastEndedBreak.BreakEndServerStamp = null;
+                    };
+                }
+                else
+                {
+                    lastAction = ClockAction.ClockIn;
+                    stamp = openSession.ClockInServerStamp;
+                    effective = openSession.ClockIn;
+                    revert = () => db.WorkSessions.Remove(openSession);
+                }
+            }
+            else
+            {
+                // Only clock-outs inside the window can qualify; among those, skip records written
+                // by an adjustment, so one approved just now can't hide the employee's own clock-out.
+                var recentlyClosed = await db.WorkSessions
+                    .Where(s => s.UserId == userId && s.Status == WorkSessionStatus.Closed
+                                && s.ClockOutServerStamp >= windowStart)
+                    .ToListAsync(ct);
+                var lastClosed = recentlyClosed
+                    .Where(s => IsClockActionStamp(s.ClockOutServerStamp!.Value))
+                    .OrderByDescending(s => s.ClockOutServerStamp)
+                    .ThenByDescending(s => s.Id)
+                    .FirstOrDefault()
+                    ?? throw new ValidationException("There is nothing recent to undo.");
+
+                lastAction = ClockAction.ClockOut;
+                stamp = lastClosed.ClockOutServerStamp!.Value;
+                effective = lastClosed.ClockOut!.Value;
+                revert = () =>
+                {
+                    lastClosed.ClockOut = null;
+                    lastClosed.ClockOutServerStamp = null;
+                    lastClosed.Status = WorkSessionStatus.Open;
+                };
+            }
+
+            if (lastAction != action)
+                throw new ValidationException("That is no longer your most recent action, so it can't be undone.");
+            if (stamp < windowStart || !IsClockActionStamp(stamp)
+                || Math.Abs((effective - stamp).TotalMinutes) > AllowedDeltaMinutes + 1)
+                throw new ValidationException("Too late to undo. Request a time adjustment instead.");
+
+            revert();
+            await db.SaveChangesAsync(ct);
+            await tx.CommitAsync(ct);
         }
         catch
         {
@@ -410,6 +534,12 @@ public class WorkSessionService(AppDbContext db, IMapper mapper) : IWorkSessionS
     }
 
     // ── Helpers ────────────────────────────────────────────────────────────────
+
+    /// <summary>
+    /// Whether a server stamp came from the employee's own clock action, which always truncates it
+    /// to the minute (adjustment requests and admin edits stamp the exact time).
+    /// </summary>
+    private static bool IsClockActionStamp(DateTimeOffset stamp) => stamp.UtcTicks % TimeSpan.TicksPerMinute == 0;
 
     private static DateTimeOffset TruncateToMinute(DateTimeOffset dt) =>
         new DateTimeOffset(dt.Year, dt.Month, dt.Day, dt.Hour, dt.Minute, 0, TimeSpan.Zero);
