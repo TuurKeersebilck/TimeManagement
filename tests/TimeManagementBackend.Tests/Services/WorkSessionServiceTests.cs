@@ -339,6 +339,67 @@ public class WorkSessionServiceTests(PostgresFixture fixture) : DatabaseTestBase
         Assert.Null((await NewContext().BreakRecords.SingleAsync()).BreakEnd); // still running
     }
 
+    private static BreakRecord EndedBreak(DateTimeOffset start, int minutes) => new()
+    {
+        BreakStart = start,
+        BreakStartServerStamp = start,
+        BreakEnd = start.AddMinutes(minutes),
+        BreakEndServerStamp = start.AddMinutes(minutes),
+    };
+
+    [Fact]
+    public async Task EndBreak_CountsABreakFromAnEarlierSessionTodayTowardTheMinimum()
+    {
+        // The minimum is per day: after a full lunch in a closed session, a later break can end at once.
+        var user = await ArrangeUserAsync();
+        Db.AddConfiguration(minimumBreakMinutes: 30);
+        var earlier = Db.AddClosedSession(user.Id, Today, TimeSpan.Zero, TimeSpan.FromMinutes(1));
+        earlier.Breaks.Add(EndedBreak(NowToMinute().AddHours(-3), 30));
+        Db.AddOpenSession(user.Id, Today, TimeSpan.Zero);
+        await Db.SaveChangesAsync();
+        await NewService().StartBreakAsync(user.Id, new StartBreakDto());
+
+        await NewService().EndBreakAsync(user.Id, new EndBreakDto());
+
+        Assert.All(await NewContext().BreakRecords.ToListAsync(), b => Assert.NotNull(b.BreakEnd));
+    }
+
+    [Fact]
+    public async Task EndBreak_CountsEarlierBreaksInTheSameSessionTowardTheMinimum()
+    {
+        var user = await ArrangeUserAsync();
+        Db.AddConfiguration(minimumBreakMinutes: 30);
+        var session = Db.AddOpenSession(user.Id, Today, TimeSpan.Zero);
+        session.Breaks.Add(EndedBreak(NowToMinute().AddMinutes(-40), 20));
+        await Db.SaveChangesAsync();
+        await NewService().StartBreakAsync(user.Id, new StartBreakDto());
+
+        var ex = await Assert.ThrowsAsync<BreakTooShortException>(() =>
+            NewService().EndBreakAsync(user.Id, new EndBreakDto()));
+
+        Assert.Equal(20, ex.ElapsedMinutes); // 20 taken earlier + 0 now: 10 still to go
+    }
+
+    [Fact]
+    public async Task EndBreak_IgnoresBreaksFromInvalidatedSessionsAndOtherDays()
+    {
+        var user = await ArrangeUserAsync();
+        Db.AddConfiguration(minimumBreakMinutes: 30);
+        var invalidated = Db.AddClosedSession(user.Id, Today, TimeSpan.Zero, TimeSpan.FromMinutes(1));
+        invalidated.Status = WorkSessionStatus.Invalidated;
+        invalidated.Breaks.Add(EndedBreak(NowToMinute().AddHours(-3), 30));
+        var yesterday = Db.AddClosedSession(user.Id, Today.AddDays(-1), TimeSpan.FromHours(8), TimeSpan.FromHours(17));
+        yesterday.Breaks.Add(EndedBreak(NowToMinute().AddDays(-1), 30));
+        Db.AddOpenSession(user.Id, Today, TimeSpan.Zero);
+        await Db.SaveChangesAsync();
+        await NewService().StartBreakAsync(user.Id, new StartBreakDto());
+
+        var ex = await Assert.ThrowsAsync<BreakTooShortException>(() =>
+            NewService().EndBreakAsync(user.Id, new EndBreakDto()));
+
+        Assert.Equal(0, ex.ElapsedMinutes);
+    }
+
     [Fact]
     public async Task EndBreak_NeverProducesANegativeDuration()
     {
