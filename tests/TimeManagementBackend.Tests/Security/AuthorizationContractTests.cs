@@ -131,6 +131,7 @@ public class AuthorizationContractTests
             "WorkSessionsController.GetTodayLive",
             "WorkSessionsController.SetDefaultWfhWeekdays",
             "WorkSessionsController.StartBreak",
+            "WorkSessionsController.Undo",
             "WorkSessionsController.UpdateDay",
     ];
 

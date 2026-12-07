@@ -54,6 +54,16 @@ public class WorkSessionsController(
         return Ok(await service.EndBreakAsync(user.Id, dto, ct));
     }
 
+    [HttpPost("undo")]
+    public async Task<IActionResult> Undo([FromBody] UndoActionDto dto, CancellationToken ct)
+    {
+        var user = await GetCurrentUserAsync();
+        if (user == null) return Unauthorized();
+
+        await service.UndoActionAsync(user.Id, dto.Action!.Value, ct);
+        return NoContent();
+    }
+
     [HttpGet("today")]
     public async Task<ActionResult<TodayStatusDto>> GetToday(CancellationToken ct)
     {

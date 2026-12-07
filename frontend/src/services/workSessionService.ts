@@ -84,6 +84,8 @@ export interface OvertimeResultDto {
 
 // ── Request payloads ──────────────────────────────────────────────────────────
 
+export type ClockAction = "ClockIn" | "ClockOut" | "BreakStart" | "BreakEnd";
+
 export interface ClockInPayload {
   recordedAt?: string; // UTC ISO — optional, server falls back to its own stamp
   workedFromHome?: boolean;
@@ -144,6 +146,11 @@ export const workSessionService = {
   endBreak(offsetMinutes = 0): Promise<BreakRecordDto> {
     const payload: EndBreakPayload = { recordedAt: recordedAt(offsetMinutes) };
     return api.post("/worksessions/break/end", payload).then((r) => r.data);
+  },
+
+  /** Reverts the most recent clock action if it is `action` and was taken in the last minute or two. */
+  undo(action: ClockAction): Promise<void> {
+    return api.post("/worksessions/undo", { action }).then(() => undefined);
   },
 
   getToday(): Promise<TodayStatusDto> {

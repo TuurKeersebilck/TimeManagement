@@ -8,6 +8,7 @@ import {
   type OvertimeResultDto,
   type WorkSessionDto,
   type BreakRecordDto,
+  type ClockAction,
 } from "@/services/workSessionService";
 import {
   adjustmentRequestService,
@@ -82,7 +83,7 @@ const summaries = ref<WorkDaySummaryDto[]>([]);
 const overtime = ref<OvertimeResultDto | null>(null);
 const loadingToday = ref(false);
 const loadingSummaries = ref(false);
-const acting = ref<"clockIn" | "clockOut" | "startBreak" | "endBreak" | null>(null);
+const acting = ref<"clockIn" | "clockOut" | "startBreak" | "endBreak" | "undo" | null>(null);
 
 const minuteOffset = ref(0);
 const description = ref("");
@@ -263,10 +264,26 @@ const breakElapsedSeconds = computed<number>(() => {
   return Math.max(0, (now.value.getTime() - new Date(openBreak.value.breakStart).getTime()) / 1_000);
 });
 
+// Breaks already finished today count toward the minimum: it's a daily total, not per break.
+const completedBreakSecondsToday = computed<number>(() => {
+  const status = today.value;
+  if (!status) return 0;
+  // Same day as the server counts: the open session's date (closed sessions are loaded by UTC date).
+  const date = status.openSession?.date;
+  const sessions = [...status.closedSessions.filter((s) => s.date === date), ...(status.openSession ? [status.openSession] : [])];
+  return sessions
+    .flatMap((s) => s.breaks)
+    .filter((b) => b.breakEnd)
+    .reduce(
+      (sum, b) => sum + (new Date(b.breakEnd!).getTime() - new Date(b.breakStart).getTime()) / 1_000,
+      0
+    );
+});
+
 const breakRemainingSeconds = computed<number | null>(() => {
   const minimum = schedule.value?.minimumBreakMinutes;
   if (!minimum || !isOnBreak.value) return null;
-  const remaining = minimum * 60 - breakElapsedSeconds.value;
+  const remaining = minimum * 60 - completedBreakSecondsToday.value - breakElapsedSeconds.value;
   return remaining > 0 ? remaining : 0;
 });
 
@@ -463,11 +480,17 @@ watch(
 
 async function handleClockIn() {
   acting.value = "clockIn";
+  // Clock-in overwrites the day's WFH flag; an undo puts back what was planned before.
+  const plannedDay = today.value?.workDay;
+  const plannedWfh =
+    plannedDay && plannedDay.date === localDateString(new Date())
+      ? { date: plannedDay.date, workedFromHome: plannedDay.workedFromHome }
+      : null;
   try {
     await workSessionService.clockIn(minuteOffset.value, wfh.value);
     await refreshAll();
     minuteOffset.value = 0;
-    toast.success("Clocked in");
+    toast.successWithUndo("Clocked in", () => handleUndo("ClockIn", plannedWfh));
   } catch (err) {
     toast.error(extractApiError(err, "Failed to clock in"));
   } finally {
@@ -487,7 +510,7 @@ async function handleClockOut() {
     description.value = "";
     descriptionStatus.value = "idle";
     resetWfh();
-    toast.success("Clocked out");
+    toast.successWithUndo("Clocked out", () => handleUndo("ClockOut"));
   } catch (err) {
     toast.error(extractApiError(err, "Failed to clock out"));
   } finally {
@@ -501,7 +524,7 @@ async function handleStartBreak() {
     await workSessionService.startBreak(minuteOffset.value);
     await refreshToday();
     minuteOffset.value = 0;
-    toast.success("Break started");
+    toast.successWithUndo("Break started", () => handleUndo("BreakStart"));
   } catch (err) {
     toast.error(extractApiError(err, "Failed to start break"));
   } finally {
@@ -515,7 +538,7 @@ async function handleEndBreak() {
     await workSessionService.endBreak(minuteOffset.value);
     await refreshToday();
     minuteOffset.value = 0;
-    toast.success("Break ended");
+    toast.successWithUndo("Break ended", () => handleUndo("BreakEnd"));
   } catch (err: unknown) {
     // Structured BREAK_TOO_SHORT error
     const anyErr = err as Record<string, unknown>;
@@ -523,11 +546,39 @@ async function handleEndBreak() {
       (anyErr?.response as Record<string, unknown>)?.data as Record<string, unknown> | undefined;
     if (data?.code === "BREAK_TOO_SHORT") {
       toast.error(
-        `Break too short — ${data.elapsedMinutes} / ${data.requiredMinutes} min elapsed`
+        `Minimum break not reached: ${data.elapsedMinutes} / ${data.requiredMinutes} min taken today`
       );
     } else {
       toast.error(extractApiError(err, "Failed to end break"));
     }
+  } finally {
+    acting.value = null;
+  }
+}
+
+async function handleUndo(
+  action: ClockAction,
+  plannedWfh: { date: string; workedFromHome: boolean } | null = null
+) {
+  // The toast closes on click, so say why nothing happened instead of dropping it silently.
+  if (acting.value != null) {
+    toast.error("Could not undo", "Another action was still in progress. Try again.");
+    return;
+  }
+  acting.value = "undo";
+  try {
+    await workSessionService.undo(action);
+    if (plannedWfh) {
+      await workSessionService.updateDay(plannedWfh.date, { workedFromHome: plannedWfh.workedFromHome });
+    }
+    await refreshAll();
+    minuteOffset.value = 0;
+    if (action === "ClockIn") resetWfh();
+    toast.success("Undone");
+  } catch (err) {
+    toast.error(extractApiError(err, "Could not undo"));
+    // Usually the state changed elsewhere (another tab or device): show what the server has.
+    await refreshToday();
   } finally {
     acting.value = null;
   }
