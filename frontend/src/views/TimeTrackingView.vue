@@ -16,10 +16,11 @@ import {
 } from "@/services/adjustmentRequestService";
 import { vacationService, type VacationDay } from "@/services/vacationService";
 import { holidayService, type PublicHoliday, type DayOfWeek } from "@/services/holidayService";
+import { startOfWeek, toLocalDateStr, weekdayIndex } from "@/lib/dates";
+import { getCodedError } from "@/utils/apiError";
 import { useClockEventsStore } from "@/composables/useClockEventsStore";
 import { useAppToast } from "@/composables/useAppToast";
-import { startOfWeek, toLocalDateStr, weekdayIndex } from "@/lib/dates";
-import { extractApiError, getCodedError } from "@/utils/apiError";
+import { extractApiError } from "@/utils/apiError";
 import { formatDuration, formatSignedDuration } from "@/lib/hours";
 import DaySessionsEditor from "@/components/DaySessionsEditor.vue";
 import {
