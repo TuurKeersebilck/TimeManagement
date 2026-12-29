@@ -11,10 +11,6 @@ public class ClockInDto
     public DateTimeOffset? RecordedAt { get; set; }
 
     public bool WorkedFromHome { get; set; } = false;
-
-    /// <summary>IANA timezone ID for server-side LocalDate derivation (e.g. "Europe/Brussels").</summary>
-    [MaxLength(100)]
-    public string? TimeZoneId { get; set; }
 }
 
 public class ClockOutDto

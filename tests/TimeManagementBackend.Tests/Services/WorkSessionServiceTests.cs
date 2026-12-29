@@ -1,5 +1,6 @@
 using Microsoft.EntityFrameworkCore;
 using TimeManagementBackend.Exceptions;
+using TimeManagementBackend.Helpers;
 using TimeManagementBackend.Models;
 using TimeManagementBackend.Models.DTOs;
 using TimeManagementBackend.Services;
@@ -15,9 +16,9 @@ namespace TimeManagementBackend.Tests.Services;
 [Collection(DatabaseCollection.Name)]
 public class WorkSessionServiceTests(PostgresFixture fixture) : DatabaseTestBase(fixture)
 {
-    private static readonly DateOnly Today = DateOnly.FromDateTime(DateTime.UtcNow);
+    private static readonly DateOnly Today = TimeCalculationHelper.BusinessDate(DateTimeOffset.UtcNow);
 
-    private WorkSessionService NewService() => new(NewContext(), Mapper);
+    private WorkSessionService NewService(TimeProvider? clock = null) => new(NewContext(), Mapper, clock);
 
     /// <summary>Server stamps are truncated to the minute, so tests compare against the same.</summary>
     private static DateTimeOffset NowToMinute()
@@ -159,29 +160,72 @@ public class WorkSessionServiceTests(PostgresFixture fixture) : DatabaseTestBase
         Assert.Equal(2, await NewContext().WorkSessions.CountAsync());
     }
 
-    [Fact]
-    public async Task ClockIn_DerivesTheDateFromTheSuppliedTimeZone()
+    [Theory]
+    [InlineData("2026-03-02T22:30:00Z", "2026-03-02")] // 23:30 in Brussels
+    [InlineData("2026-03-02T23:30:00Z", "2026-03-03")] // 00:30 in Brussels, still yesterday in UTC
+    [InlineData("2026-07-01T22:30:00Z", "2026-07-02")] // 00:30 in summer time
+    public async Task ClockIn_BelongsToTheCompanysDate_AndTodayShowsIt(string utcNow, string expected)
     {
-        // At 23:30 UTC it is already tomorrow in Auckland; the day the work belongs to is
-        // the employee's local day, not the server's.
         var user = await ArrangeUserAsync();
-        var utcNow = DateTimeOffset.UtcNow;
+        var clock = new FixedTimeProvider(DateTimeOffset.Parse(utcNow));
 
-        await NewService().ClockInAsync(user.Id, new ClockInDto { TimeZoneId = "Pacific/Auckland" });
+        await NewService(clock).ClockInAsync(user.Id, new ClockInDto());
 
-        var expected = DateOnly.FromDateTime(TimeZoneInfo.ConvertTimeFromUtc(
-            utcNow.UtcDateTime, TimeZoneInfo.FindSystemTimeZoneById("Pacific/Auckland")));
-        Assert.Equal(expected, (await NewContext().WorkSessions.SingleAsync()).Date);
+        Assert.Equal(DateOnly.Parse(expected), (await NewContext().WorkSessions.SingleAsync()).Date);
+        Assert.NotNull((await NewService(clock).GetTodayAsync(user.Id)).OpenSession);
+    }
+
+    // ── Clocking the same minutes twice ───────────────────────────────────────
+
+    private static readonly DateTimeOffset Noon = new(2026, 3, 2, 12, 0, 0, TimeSpan.Zero);
+
+    [Fact]
+    public async Task ClockingInAndOutRepeatedly_CannotCountTheSameMinutesTwice()
+    {
+        // Within one minute: in at "11:55", out at "12:05", and again. Each round used to add 10 minutes.
+        var user = await ArrangeUserAsync();
+        var service = NewService(new FixedTimeProvider(Noon));
+
+        for (var i = 0; i < 3; i++)
+        {
+            await service.ClockInAsync(user.Id, new ClockInDto { RecordedAt = Noon.AddMinutes(-5) });
+            await service.ClockOutAsync(user.Id, new ClockOutDto { RecordedAt = Noon.AddMinutes(5) });
+        }
+
+        var sessions = await NewContext().WorkSessions.OrderBy(s => s.Id).ToListAsync();
+        Assert.Equal(10, sessions.Sum(s => (s.ClockOut!.Value - s.ClockIn).TotalMinutes));
+        Assert.Equal(Noon.AddMinutes(5), sessions[1].ClockIn);
     }
 
     [Fact]
-    public async Task ClockIn_FallsBackToUtcForAnUnknownTimeZone()
+    public async Task ClockIn_WithAnEarlierTime_StartsAtTheLastClockOut()
     {
         var user = await ArrangeUserAsync();
+        Db.AddClosedSession(user.Id, new DateOnly(2026, 3, 2), TimeSpan.FromHours(9), new TimeSpan(11, 58, 0));
+        await Db.SaveChangesAsync();
 
-        await NewService().ClockInAsync(user.Id, new ClockInDto { TimeZoneId = "Mars/Olympus_Mons" });
+        var dto = await NewService(new FixedTimeProvider(Noon))
+            .ClockInAsync(user.Id, new ClockInDto { RecordedAt = Noon.AddMinutes(-4) });
 
-        Assert.Equal(Today, (await NewContext().WorkSessions.SingleAsync()).Date);
+        Assert.Equal(Noon.AddMinutes(-2), dto.ClockIn);
+    }
+
+    [Fact]
+    public async Task ClockIn_IgnoresOtherEmployeesInvalidatedAndPlannedHours()
+    {
+        var user = await ArrangeUserAsync();
+        var colleague = Db.AddUser("Colin Colleague");
+        await Db.SaveChangesAsync();
+        var day = new DateOnly(2026, 3, 2);
+        Db.AddClosedSession(colleague.Id, day, TimeSpan.FromHours(9), TimeSpan.FromHours(12));
+        Db.AddClosedSession(user.Id, day, TimeSpan.FromHours(9), TimeSpan.FromHours(12)).Status = WorkSessionStatus.Invalidated;
+        Db.AddClosedSession(user.Id, day, TimeSpan.FromHours(13), TimeSpan.FromHours(17)); // entered ahead by an admin
+        await Db.SaveChangesAsync();
+
+        var dto = await NewService(new FixedTimeProvider(Noon))
+            .ClockInAsync(user.Id, new ClockInDto { RecordedAt = Noon.AddMinutes(-3) });
+
+        Assert.Equal(Noon.AddMinutes(-3), dto.ClockIn);
     }
 
     // ── Clock out ─────────────────────────────────────────────────────────────
