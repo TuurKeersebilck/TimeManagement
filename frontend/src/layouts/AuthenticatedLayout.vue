@@ -31,7 +31,7 @@ const handleLogout = async (): Promise<void> => {
   try {
     await authService.logout();
   } catch {
-    toast.error("You're still signed in: the server couldn't be reached. Try again in a moment.");
+    toast.error("You're still signed in: signing out didn't work. Try again in a moment.");
     return;
   }
   resetNotifications();

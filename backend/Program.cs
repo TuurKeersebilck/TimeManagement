@@ -323,6 +323,18 @@ void ConfigureRateLimiting(WebApplicationBuilder builder)
             await context.HttpContext.Response.WriteAsync(payload, token);
         };
 
+        // Changing the password or profile: both check the current password. Apart from login, so
+        // guessing here doesn't stop anybody from logging in.
+        options.AddPolicy<string>("password-check-limit", httpContext =>
+            RateLimitPartition.GetFixedWindowLimiter(
+                httpContext.Connection.RemoteIpAddress?.ToString() ?? "unknown",
+                _ => new FixedWindowRateLimiterOptions
+                {
+                    PermitLimit = 10,
+                    Window = TimeSpan.FromMinutes(5),
+                    QueueLimit = 0
+                }));
+
         // Login: 10 attempts per 5 minutes per IP
         options.AddPolicy<string>("login-limit", httpContext =>
             RateLimitPartition.GetFixedWindowLimiter(

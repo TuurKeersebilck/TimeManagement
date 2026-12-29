@@ -208,6 +208,7 @@ public class AdminServiceTests(PostgresFixture fixture) : DatabaseTestBase(fixtu
         Assert.True(disabled.IsDisabled);
         // Sessions check this stamp, so enabling the account again doesn't bring old ones back.
         Assert.NotEqual(user.SecurityStamp, disabled.SecurityStamp);
+        Assert.NotEqual(user.ConcurrencyStamp, disabled.ConcurrencyStamp);
 
         await NewService().EnableEmployeeAsync(user.Id);
         Assert.False((await NewContext().Users.SingleAsync(u => u.Id == user.Id)).IsDisabled);

@@ -232,6 +232,7 @@ public class AuthController(
 
     [Authorize]
     [HttpPut("profile")]
+    [EnableRateLimiting("password-check-limit")]
     public async Task<ActionResult<UserDto>> UpdateProfile(UpdateProfileDto dto)
     {
         if (!ModelState.IsValid)
@@ -293,6 +294,7 @@ public class AuthController(
 
     [Authorize]
     [HttpPut("change-password")]
+    [EnableRateLimiting("password-check-limit")]
     public async Task<IActionResult> ChangePassword(ChangePasswordDto dto)
     {
         if (!ModelState.IsValid)
@@ -310,6 +312,9 @@ public class AuthController(
                 string.Join(", ", result.Errors.Select(e => e.Description)));
             return BadRequest(new ErrorResponseDto { Message = string.Join(", ", result.Errors.Select(e => e.Description)) });
         }
+
+        // A reset link that was still open would undo the change.
+        await CancelResetLinksAsync(user.Id);
 
         // The new password ended every session, this one too: the user logs in again.
         Response.Cookies.Delete("access_token");
