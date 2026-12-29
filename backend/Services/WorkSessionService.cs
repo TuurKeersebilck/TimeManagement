@@ -444,8 +444,8 @@ public class WorkSessionService(AppDbContext db, IMapper mapper) : IWorkSessionS
             .GroupBy(s => s.Date)
             .Select(g =>
             {
-                // Same per-day rule as the overtime balance and payroll (minimum break deducted
-                // when none was logged), so the day rows and week/month totals match them.
+                // Same per-day rule as the overtime balance and payroll (breaks topped up to the
+                // daily minimum), so the day rows and week/month totals match them.
                 var (workedMinutes, _) = TimeCalculationHelper.CalculateDayWorkedMinutes(g, minimumBreakMinutes);
                 var totalHours = workedMinutes / 60.0;
 

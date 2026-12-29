@@ -239,6 +239,25 @@ public class TimeCalculationHelperTests
     }
 
     [Fact]
+    public void DayWorkedMinutes_ShortBreaksInSeveralSessions_BelowTheMinimum_AreToppedUpOnce()
+    {
+        var result = TimeCalculationHelper.CalculateDayWorkedMinutes(
+            [Session(8, 13, (0, 5)), Session(12, 17, (30, 40))], 30);
+
+        Assert.Equal(10 * 60 - 30, result.WorkedMinutes);
+        Assert.Equal(15, result.BreakAutoDeductedMinutes);
+    }
+
+    [Fact]
+    public void DayWorkedMinutes_WorkedLessThanTheMissingBreak_IsZeroNotNegative()
+    {
+        // 12:00 to 13:00 with a 50 minute break leaves 10 minutes, less than the 40 still missing.
+        var result = TimeCalculationHelper.CalculateDayWorkedMinutes([Session(12, 13, (0, 50))], 90);
+
+        Assert.Equal(0, result.WorkedMinutes);
+    }
+
+    [Fact]
     public void DayWorkedMinutes_BreaksWithSeconds_AreAddedUpBeforeRounding()
     {
         // 15:30 + 14:30 is the full 30 minutes, and the live check when ending a break accepts it.
