@@ -19,7 +19,6 @@ import { holidayService, type PublicHoliday, type DayOfWeek } from "@/services/h
 import { useClockEventsStore } from "@/composables/useClockEventsStore";
 import { useAppToast } from "@/composables/useAppToast";
 import { extractApiError } from "@/utils/apiError";
-import { breakSecondsRemaining } from "@/lib/breakCountdown";
 import { formatDuration, formatSignedDuration } from "@/lib/hours";
 import DaySessionsEditor from "@/components/DaySessionsEditor.vue";
 import {
@@ -29,6 +28,7 @@ import {
   validateDaySessions,
   type EditableSession,
 } from "@/lib/daySessions";
+import { breakSecondsRemaining } from "@/lib/breakCountdown";
 import {
   Dialog,
   DialogContent,
