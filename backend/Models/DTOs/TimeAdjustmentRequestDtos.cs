@@ -100,11 +100,29 @@ public class AdjustmentApprovalTokenDto
     public string Token { get; set; } = string.Empty;
 }
 
+/// <summary>A session as it is logged now; still running when it has no clock-out.</summary>
+public class LoggedSessionDto
+{
+    public DateTimeOffset ClockIn { get; set; }
+    public DateTimeOffset? ClockOut { get; set; }
+    public List<LoggedBreakDto> Breaks { get; set; } = [];
+}
+
+public class LoggedBreakDto
+{
+    public DateTimeOffset BreakStart { get; set; }
+    public DateTimeOffset? BreakEnd { get; set; }
+}
+
 /// <summary>What an admin sees before approving a request from the emailed link.</summary>
 public class AdjustmentApprovalPreviewDto
 {
     public string EmployeeName { get; set; } = string.Empty;
     public DateOnly Date { get; set; }
+
+    /// <summary>The day as it is logged now, which approving replaces.</summary>
+    public List<LoggedSessionDto> LoggedSessions { get; set; } = [];
+
     public DesiredDaySnapshotDto DesiredDaySnapshot { get; set; } = new();
     public string Reason { get; set; } = string.Empty;
     public DateTimeOffset RequestedAt { get; set; }

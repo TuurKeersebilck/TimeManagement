@@ -543,6 +543,144 @@ public class TimeAdjustmentRequestServiceTests(PostgresFixture fixture) : Databa
         Assert.False(saved.TokenUsed);
     }
 
+    [Fact]
+    public async Task Approve_ByToken_AutoRejectsASnapshotThatIsNoLongerValid()
+    {
+        var user = await ArrangeUserAsync();
+        // Stored before the rule existed: a session of three days that reads as "09:00 – 17:00".
+        var token = await ArrangePendingRequestAsync(
+            user, ToJson(Snapshot(Session(At(9).AddDays(-2), At(17)))), DateTimeOffset.UtcNow.AddDays(30));
+
+        var ex = await Assert.ThrowsAsync<ValidationException>(() => NewService().ApproveByTokenAsync(token));
+
+        Assert.Contains("automatically rejected", ex.Message);
+        Assert.Equal(AdjustmentRequestStatus.Rejected, (await NewContext().TimeAdjustmentRequests.SingleAsync()).Status);
+        Assert.Empty(await NewContext().WorkSessions.ToListAsync());
+    }
+
+    [Fact]
+    public async Task Preview_RefusesASettledMonthWithoutTouchingTheRequest()
+    {
+        var user = await ArrangeUserAsync();
+        var token = await CreateAndCaptureTokenAsync(user, Snapshot(Session(At(9), At(17))));
+        Db.AddSettlement(user.Id, Date.Year, Date.Month, SettlementStatus.Settled);
+        await Db.SaveChangesAsync();
+
+        await Assert.ThrowsAsync<ValidationException>(() => NewService().GetApprovalPreviewAsync(token));
+
+        Assert.Equal(AdjustmentRequestStatus.Pending, (await NewContext().TimeAdjustmentRequests.SingleAsync()).Status);
+    }
+
+    [Fact]
+    public async Task Preview_ShowsTheDayAsItIsLoggedNow()
+    {
+        var user = await ArrangeUserAsync();
+        Db.AddClosedSession(user.Id, Date, TimeSpan.FromHours(9), TimeSpan.FromHours(16),
+            (TimeSpan.FromHours(12), TimeSpan.FromHours(12.5)));
+        Db.AddClosedSession(user.Id, Date.AddDays(1), TimeSpan.FromHours(8), TimeSpan.FromHours(9));
+        await Db.SaveChangesAsync();
+        var token = await CreateAndCaptureTokenAsync(user, Snapshot(Session(At(9), At(17))));
+
+        var logged = Assert.Single((await NewService().GetApprovalPreviewAsync(token)).LoggedSessions);
+
+        Assert.Equal(At(16), logged.ClockOut);
+        Assert.Equal(At(12, 30), Assert.Single(logged.Breaks).BreakEnd);
+    }
+
+    // ── Hours logged after the request was sent ───────────────────────────────
+
+    /// <summary>A session as the clock leaves it, with its server stamps at the given moments.</summary>
+    private void AddSession(User user, DateTimeOffset clockIn, DateTimeOffset? clockOut,
+        DateTimeOffset clockedInAt, DateTimeOffset? clockedOutAt, WorkSessionStatus status = WorkSessionStatus.Closed)
+        => Db.WorkSessions.Add(new WorkSession
+        {
+            UserId = user.Id, Date = Date, Status = status,
+            ClockIn = clockIn, ClockInServerStamp = clockedInAt,
+            ClockOut = clockOut, ClockOutServerStamp = clockedOutAt,
+        });
+
+    [Theory]
+    [InlineData(true)]  // still running
+    [InlineData(false)] // clocked out since
+    public async Task Approve_RefusesToDeleteHoursLoggedAfterTheRequest(bool stillOpen)
+    {
+        var user = await ArrangeUserAsync();
+        var admin = Db.AddUser(role: UserRole.Admin);
+        var request = await ArrangePendingRequestAsync(user.Id, Snapshot(Session(At(8), At(12))));
+        AddSession(user, At(13), stillOpen ? null : At(17),
+            clockedInAt: request.RequestedAt.AddMinutes(-30), // was running already: the form leaves it out
+            clockedOutAt: stillOpen ? null : request.RequestedAt.AddHours(3),
+            stillOpen ? WorkSessionStatus.Open : WorkSessionStatus.Closed);
+        await Db.SaveChangesAsync();
+
+        var ex = await Assert.ThrowsAsync<ValidationException>(() => NewService().ApproveByIdAsync(request.Id, admin.Id));
+
+        Assert.Contains("would delete them", ex.Message);
+        Assert.Equal(At(13), (await NewContext().WorkSessions.SingleAsync()).ClockIn);
+        Assert.Equal(AdjustmentRequestStatus.Pending, (await NewContext().TimeAdjustmentRequests.SingleAsync()).Status);
+    }
+
+    [Theory]
+    [InlineData(WorkSessionStatus.Open)]
+    [InlineData(WorkSessionStatus.Invalidated)]
+    public async Task Approve_StillReplacesTheSessionWithAForgottenClockOut(WorkSessionStatus status)
+    {
+        var user = await ArrangeUserAsync();
+        var admin = Db.AddUser(role: UserRole.Admin);
+        var request = await ArrangePendingRequestAsync(user.Id, Snapshot(Session(At(9), At(17))));
+        AddSession(user, At(9, 5), null, request.RequestedAt.AddHours(-9), null, status);
+        await Db.SaveChangesAsync();
+
+        await NewService().ApproveByIdAsync(request.Id, admin.Id);
+
+        var session = await NewContext().WorkSessions.SingleAsync();
+        Assert.Equal((At(9), At(17), WorkSessionStatus.Closed), (session.ClockIn, session.ClockOut!.Value, session.Status));
+    }
+
+    [Fact]
+    public async Task Approve_DeletesASessionTheEmployeeLeftOutOnPurpose()
+    {
+        var user = await ArrangeUserAsync();
+        var admin = Db.AddUser(role: UserRole.Admin);
+        var request = await ArrangePendingRequestAsync(user.Id, Snapshot(Session(At(8), At(12))));
+        AddSession(user, At(13), At(17), request.RequestedAt.AddHours(-6), request.RequestedAt.AddHours(-2));
+        await Db.SaveChangesAsync();
+
+        await NewService().ApproveByIdAsync(request.Id, admin.Id);
+
+        Assert.Equal(At(8), (await NewContext().WorkSessions.SingleAsync()).ClockIn);
+    }
+
+    // ── Snapshots that would read differently than they count ─────────────────
+
+    private async Task AssertCreateRefusedAsync(DesiredDaySnapshotDto snapshot, string message)
+    {
+        var user = await ArrangeUserAsync();
+        var ex = await Assert.ThrowsAsync<ValidationException>(() => NewService().CreateRequestAsync(user.Id,
+            new CreateAdjustmentRequestDto { Date = Date, Reason = "r", DesiredDaySnapshot = snapshot }, BaseUrl));
+        Assert.Contains(message, ex.Message);
+    }
+
+    [Fact]
+    public Task Create_RefusesASessionFromAnotherDay()
+        => AssertCreateRefusedAsync(Snapshot(Session(At(9).AddDays(-2), At(17))), "must start on 2026-03-02");
+
+    [Fact]
+    public Task Create_RefusesASessionLongerThanADay()
+        => AssertCreateRefusedAsync(Snapshot(Session(At(9), At(17).AddDays(2))), "longer than 24 hours");
+
+    [Fact]
+    public Task Create_RefusesTheSameBreakTwice()
+        => AssertCreateRefusedAsync(Snapshot(Session(At(9), At(17), null,
+            Break(At(12), At(13), id: 7), Break(At(14), At(14, 1), id: 7))), "listed twice");
+
+    [Fact]
+    public Task Create_AcceptsANightShiftThatStartsJustAfterLocalMidnight()
+        // 00:30 in Brussels is still the previous day in UTC, which is how sessions are dated.
+        => AssertSnapshotAcceptedAsync(Snapshot(Session(
+            new DateTimeOffset(2026, 3, 3, 0, 30, 0, TimeSpan.FromHours(1)),
+            new DateTimeOffset(2026, 3, 3, 6, 0, 0, TimeSpan.FromHours(1)))));
+
     // ── Approval and rejection by an admin ────────────────────────────────────
 
     [Fact]

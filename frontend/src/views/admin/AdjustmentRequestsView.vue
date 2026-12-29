@@ -7,6 +7,7 @@ import {
   type DesiredDaySnapshot,
 } from "@/services/adjustmentRequestService";
 import { useAppToast } from "@/composables/useAppToast";
+import { extractApiError } from "@/utils/apiError";
 import {
   Table,
   TableBody,
@@ -148,8 +149,10 @@ function approveRequest(r: AdjustmentRequest) {
           req.id === r.id ? { ...req, status: "Approved" as AdjustmentRequestStatus } : req
         );
         toast.success("Request approved");
-      } catch {
-        toast.error("Failed to approve request");
+      } catch (err) {
+        // The server says why, e.g. someone else just reviewed it: show that and the current list.
+        toast.error(extractApiError(err, "Failed to approve request"));
+        await load();
       } finally {
         approvingId.value = null;
       }
@@ -171,8 +174,9 @@ function rejectRequest(r: AdjustmentRequest) {
           req.id === r.id ? { ...req, status: "Rejected" as AdjustmentRequestStatus } : req
         );
         toast.success("Request rejected");
-      } catch {
-        toast.error("Failed to reject request");
+      } catch (err) {
+        toast.error(extractApiError(err, "Failed to reject request"));
+        await load();
       } finally {
         rejectingId.value = null;
       }

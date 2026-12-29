@@ -31,10 +31,10 @@ public class TimeAdjustmentRequestService(
         string appUrl,
         CancellationToken ct = default)
     {
-        ValidateSnapshot(dto.DesiredDaySnapshot);
-
         if (dto.Date > DateOnly.FromDateTime(DateTime.UtcNow))
             throw new ValidationException("Cannot submit an adjustment request for a future date.");
+
+        ValidateSnapshot(dto.DesiredDaySnapshot, dto.Date);
 
         if (await SettlementLockHelper.IsMonthSettledAsync(db, userId, dto.Date, ct))
             throw new ValidationException(
@@ -157,12 +157,32 @@ public class TimeAdjustmentRequestService(
     public async Task<AdjustmentApprovalPreviewDto> GetApprovalPreviewAsync(string rawToken, CancellationToken ct = default)
     {
         var request = await LoadByTokenAsync(rawToken, ct);
+        var snapshot = ParseSnapshot(request);
+
+        // Approving would only reject it, so don't offer the button.
+        if (await SettlementLockHelper.IsMonthSettledAsync(db, request.UserId, request.Date, ct))
+            throw new ValidationException(
+                "The month of this request has already been settled, so it can't be approved any more.");
 
         return new AdjustmentApprovalPreviewDto
         {
             EmployeeName = request.User.FullName,
             Date = request.Date,
-            DesiredDaySnapshot = ParseSnapshot(request),
+            LoggedSessions = await db.WorkSessions
+                .AsNoTracking()
+                .Where(s => s.UserId == request.UserId && s.Date == request.Date)
+                .OrderBy(s => s.ClockIn)
+                .Select(s => new LoggedSessionDto
+                {
+                    ClockIn = s.ClockIn,
+                    ClockOut = s.ClockOut,
+                    Breaks = s.Breaks
+                        .OrderBy(b => b.BreakStart)
+                        .Select(b => new LoggedBreakDto { BreakStart = b.BreakStart, BreakEnd = b.BreakEnd })
+                        .ToList(),
+                })
+                .ToListAsync(ct),
+            DesiredDaySnapshot = snapshot,
             Reason = request.Reason,
             RequestedAt = request.RequestedAt,
         };
@@ -174,7 +194,7 @@ public class TimeAdjustmentRequestService(
         var snapshot = ParseSnapshot(request);
 
         // Nobody can act on these from the email, so the request is closed instead of left pending.
-        try { ValidateSnapshot(snapshot); }
+        try { ValidateSnapshot(snapshot, request.Date); }
         catch (ValidationException ex)
         {
             await ClaimAsync(request.Id, AdjustmentRequestStatus.Rejected, null, ct);
@@ -195,7 +215,7 @@ public class TimeAdjustmentRequestService(
         var request = await LoadForReviewAsync(requestId, ct);
         var snapshot = ParseSnapshot(request);
 
-        ValidateSnapshot(snapshot);
+        ValidateSnapshot(snapshot, request.Date);
 
         if (await SettlementLockHelper.IsMonthSettledAsync(db, request.UserId, request.Date, ct))
             throw new ValidationException(
@@ -307,6 +327,7 @@ public class TimeAdjustmentRequestService(
         await using (var transaction = await db.Database.BeginTransactionAsync(ct))
         {
             await ClaimAsync(request.Id, AdjustmentRequestStatus.Approved, adminUserId, ct);
+            await EnsureNoNewerHoursAreLostAsync(request, snapshot, ct);
             await ReconcileWorkSessionsAsync(request.UserId, request.Date, snapshot, ct);
             await db.SaveChangesAsync(ct);
             await transaction.CommitAsync(ct);
@@ -316,6 +337,38 @@ public class TimeAdjustmentRequestService(
             request.Id, adminUserId is null ? "emailed token" : $"admin {adminUserId}");
 
         await NotifyEmployeeOfOutcomeAsync(request, approved: true, ct);
+    }
+
+    /// <summary>
+    /// Approving replaces the whole day, but the employee may have worked on after sending the
+    /// request: a session they clocked into later, or one that was running and that the request
+    /// form left out. Those must not disappear unnoticed. A session that overlaps the requested
+    /// hours is what the request corrects (such as a forgotten clock-out), and an invalidated one
+    /// holds no hours, so both are still replaced.
+    /// </summary>
+    private async Task EnsureNoNewerHoursAreLostAsync(
+        TimeAdjustmentRequest request, DesiredDaySnapshotDto snapshot, CancellationToken ct)
+    {
+        var requestedIds = snapshot.Sessions
+            .Where(s => s.WorkSessionId.HasValue)
+            .Select(s => s.WorkSessionId!.Value)
+            .ToList();
+
+        var unfinishedAtRequest = await db.WorkSessions
+            .AsNoTracking()
+            .Where(s => s.UserId == request.UserId && s.Date == request.Date
+                        && !requestedIds.Contains(s.Id)
+                        && s.Status != WorkSessionStatus.Invalidated
+                        && (s.ClockOutServerStamp == null || s.ClockOutServerStamp > request.RequestedAt))
+            .Select(s => new { s.ClockIn, s.ClockOut })
+            .ToListAsync(ct);
+
+        var lost = unfinishedAtRequest.Any(e => !snapshot.Sessions.Any(s =>
+            e.ClockIn < s.ClockOut && (e.ClockOut == null || e.ClockOut > s.ClockIn)));
+        if (lost)
+            throw new ValidationException(
+                "The employee logged other hours on this day after sending this request, and approving it would delete them. " +
+                "Reject it and ask for a new request, or edit the day directly.");
     }
 
     private async Task NotifyEmployeeOfOutcomeAsync(TimeAdjustmentRequest request, bool approved, CancellationToken ct)
@@ -457,7 +510,7 @@ public class TimeAdjustmentRequestService(
                 "This employee is still clocked in on this day. You can edit it once they clock out.");
 
         // An empty list is allowed here: it's how an admin removes a day's sessions.
-        ValidateSnapshot(dto.DesiredDaySnapshot, allowEmpty: true);
+        ValidateSnapshot(dto.DesiredDaySnapshot, dto.Date, allowEmpty: true);
 
         // Every session/break the edit refers to must still belong to this employee's day —
         // otherwise the day changed since the admin opened it (or the ids are wrong).
@@ -534,10 +587,15 @@ public class TimeAdjustmentRequestService(
 
     // ── Snapshot validation ───────────────────────────────────────────────────
 
-    private static void ValidateSnapshot(DesiredDaySnapshotDto snapshot, bool allowEmpty = false)
+    private static void ValidateSnapshot(DesiredDaySnapshotDto snapshot, DateOnly date, bool allowEmpty = false)
     {
         if (snapshot.Sessions.Count == 0 && !allowEmpty)
             throw new ValidationException("Snapshot must contain at least one session.");
+
+        // The same id twice would show two entries but write only the last one.
+        if (HasDuplicates(snapshot.Sessions.Select(s => s.WorkSessionId)) ||
+            HasDuplicates(snapshot.Sessions.SelectMany(s => s.Breaks).Select(b => b.BreakRecordId)))
+            throw new ValidationException("The same session or break is listed twice.");
 
         var now = DateTimeOffset.UtcNow;
 
@@ -554,6 +612,14 @@ public class TimeAdjustmentRequestService(
 
             if (clockIn >= clockOut)
                 throw new ValidationException($"Session {i + 1}: ClockIn must be before ClockOut.");
+
+            // Emails and review screens show times without a date, so a session from another day or
+            // one of several days would pass for a normal one.
+            if (!StartsOn(s.ClockIn, date))
+                throw new ValidationException($"Session {i + 1}: must start on {date:yyyy-MM-dd}.");
+
+            if (clockOut - clockIn > TimeSpan.FromHours(24))
+                throw new ValidationException($"Session {i + 1}: cannot be longer than 24 hours.");
 
             if (clockOut > now.AddMinutes(5))
                 throw new ValidationException($"Session {i + 1}: times cannot be in the future.");
@@ -595,6 +661,19 @@ public class TimeAdjustmentRequestService(
     }
 
     // ── Helpers ───────────────────────────────────────────────────────────────
+
+    private static bool HasDuplicates(IEnumerable<int?> ids)
+    {
+        var known = ids.Where(id => id.HasValue).ToList();
+        return known.Distinct().Count() != known.Count;
+    }
+
+    /// <summary>Whether a session starts on <paramref name="date"/>: as entered, in the business
+    /// timezone or in UTC (which dates sessions), since these differ around midnight.</summary>
+    private static bool StartsOn(DateTimeOffset clockIn, DateOnly date) =>
+        DateOnly.FromDateTime(clockIn.DateTime) == date ||
+        DateOnly.FromDateTime(clockIn.UtcDateTime) == date ||
+        TimeCalculationHelper.BusinessDate(clockIn) == date;
 
     private static string HashToken(string rawToken)
     {

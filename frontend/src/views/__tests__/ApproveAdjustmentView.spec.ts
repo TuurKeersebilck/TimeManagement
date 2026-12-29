@@ -9,6 +9,7 @@ vi.mock("@/services/adjustmentRequestService", () => ({ adjustmentRequestService
 const PREVIEW = {
   employeeName: "Lotte Janssens",
   date: "2026-12-07",
+  loggedSessions: [{ clockIn: "2026-12-07T09:05:00", clockOut: null, breaks: [] }],
   desiredDaySnapshot: {
     sessions: [
       {
@@ -52,6 +53,7 @@ describe("ApproveAdjustmentView", () => {
     expect(service.previewByToken).toHaveBeenCalledExactlyOnceWith("abc-123");
     expect(service.approveByToken).not.toHaveBeenCalled();
     expect(wrapper.text()).toContain("Lotte Janssens");
+    expect(wrapper.text()).toContain("09:05 – no clock-out");
     expect(wrapper.text()).toContain("09:00 – 17:00");
     expect(wrapper.text()).toContain("Break 12:00 – 12:30");
     expect(wrapper.text()).toContain("Forgot to clock out");
@@ -83,7 +85,19 @@ describe("ApproveAdjustmentView", () => {
     expect(wrapper.text()).toContain("This link is incomplete");
   });
 
-  it("keeps the request on screen when approving fails", async () => {
+  it("keeps the request and the button when the connection fails, to try again", async () => {
+    service.approveByToken.mockRejectedValue({ request: {} });
+    const { wrapper } = await open("/approve-adjustment#token=abc-123");
+
+    await wrapper.get("button").trigger("click");
+    await flushPromises();
+
+    expect(wrapper.get('[role="alert"]').text()).toContain("Network error");
+    expect(wrapper.text()).toContain("Lotte Janssens");
+    expect(wrapper.get("button").attributes("disabled")).toBeUndefined();
+  });
+
+  it("offers no second try when the server refuses the approval", async () => {
     service.approveByToken.mockRejectedValue(refused("This request was just reviewed by someone else."));
     const { wrapper } = await open("/approve-adjustment#token=abc-123");
 
@@ -91,7 +105,23 @@ describe("ApproveAdjustmentView", () => {
     await flushPromises();
 
     expect(wrapper.get('[role="alert"]').text()).toContain("just reviewed by someone else");
-    expect(wrapper.text()).toContain("Lotte Janssens");
+    expect(wrapper.find("button").exists()).toBe(false);
+  });
+
+  it("doesn't show one request's approval on another one opened meanwhile", async () => {
+    let finish = () => {};
+    service.approveByToken.mockReturnValue(new Promise<void>((resolve) => (finish = resolve)));
+    const { wrapper, router } = await open("/approve-adjustment#token=first");
+    await wrapper.get("button").trigger("click");
+
+    service.previewByToken.mockResolvedValue({ ...PREVIEW, employeeName: "Second Person" });
+    await router.push("/approve-adjustment#token=second");
+    await flushPromises();
+    finish();
+    await flushPromises();
+
+    expect(wrapper.text()).not.toContain("Request approved");
+    expect(wrapper.text()).toContain("Second Person");
     expect(wrapper.get("button").attributes("disabled")).toBeUndefined();
   });
 

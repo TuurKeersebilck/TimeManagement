@@ -107,4 +107,20 @@ public class VacationEmailTemplateTests
         Assert.Contains("No days were booked.", html);
         Assert.Contains("<strong>Note from your admin:</strong> Too busy &lt;that&gt; week", html);
     }
+
+    // ── Time adjustment request ───────────────────────────────────────────────
+
+    [Fact]
+    public void AdjustmentRequest_EscapesTheNameSoItCannotPlantAnotherLink()
+    {
+        var message = EmailService.BuildAdjustmentRequestMessage("noreply@example.test", "admin@example.test", "Admin",
+            "<a href='https://evil.example'>Review Request</a><!--", Mon7Dec, "Session 1: 09:00", "Forgot <b>it</b>",
+            "https://logr.example.test/approve-adjustment#token=abc");
+
+        var html = Html(message);
+        Assert.DoesNotContain("<a href='https://evil.example'", html);
+        Assert.DoesNotContain("<!--", html);
+        Assert.DoesNotContain("<b>it</b>", html);
+        Assert.Contains("href=\"https://logr.example.test/approve-adjustment#token=abc\"", html);
+    }
 }

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, watch } from "vue";
+import { computed, nextTick, ref, watch } from "vue";
 import { useRoute } from "vue-router";
 import { CheckIcon, Loader2Icon } from "lucide-vue-next";
 import { Button } from "@/components/ui/button";
@@ -22,6 +22,7 @@ const request = ref<AdjustmentApprovalPreview | null>(null);
 /** The link can't be used (any more), so there is nothing to approve. */
 const linkError = ref("");
 const approveError = ref("");
+const doneHeading = ref<HTMLElement | null>(null);
 
 const token = computed(() => new URLSearchParams(route.hash.replace(/^#/, "")).get("token") ?? "");
 
@@ -41,6 +42,7 @@ async function load() {
   request.value = null;
   linkError.value = "";
   approveError.value = "";
+  approving.value = false;
   done.value = false;
 
   if (!current) {
@@ -62,15 +64,23 @@ async function load() {
 }
 
 async function approve() {
+  const current = token.value;
   approveError.value = "";
   approving.value = true;
   try {
-    await adjustmentRequestService.approveByToken(token.value);
+    await adjustmentRequestService.approveByToken(current);
+    if (current !== token.value) return; // another link was opened in this tab meanwhile
     done.value = true;
+    await nextTick();
+    doneHeading.value?.focus(); // the button that had the focus is gone
   } catch (err: unknown) {
-    approveError.value = extractApiError(err, "The request couldn't be approved. Try again.");
+    if (current !== token.value) return;
+    const message = extractApiError(err, "The request couldn't be approved. Try again.");
+    // A refusal is final (reviewed, expired, settled, changed day); anything else can be retried.
+    if ((err as { response?: { status?: number } })?.response?.status === 400) linkError.value = message;
+    else approveError.value = message;
   } finally {
-    approving.value = false;
+    if (current === token.value) approving.value = false;
   }
 }
 
@@ -85,17 +95,15 @@ watch(token, load, { immediate: true });
         <h1 class="text-3xl font-bold text-foreground">Time adjustment request</h1>
       </div>
 
-      <div
-        class="bg-card text-card-foreground rounded-xl border border-border shadow-sm p-8"
-        aria-live="polite"
-      >
+      <p class="sr-only" role="status">{{ loading ? "Loading the request" : "" }}</p>
+
+      <div class="bg-card text-card-foreground rounded-xl border border-border shadow-sm p-8">
         <div v-if="loading" class="flex justify-center py-6">
           <Loader2Icon class="size-6 animate-spin text-muted-foreground" />
-          <span class="sr-only">Loading the request</span>
         </div>
 
         <div v-else-if="linkError" class="text-center space-y-3">
-          <p class="text-sm text-slate-700 dark:text-slate-300">{{ linkError }}</p>
+          <p role="alert" class="text-sm text-slate-700 dark:text-slate-300">{{ linkError }}</p>
           <RouterLink
             to="/admin/adjustment-requests"
             class="inline-block text-sm font-medium text-primary hover:underline"
@@ -110,7 +118,13 @@ watch(token, load, { immediate: true });
           >
             <CheckIcon class="size-6 text-emerald-600 dark:text-emerald-400" />
           </div>
-          <p class="text-sm font-medium text-slate-900 dark:text-slate-100">Request approved</p>
+          <h2
+            ref="doneHeading"
+            tabindex="-1"
+            class="text-sm font-medium text-slate-900 dark:text-slate-100 outline-none"
+          >
+            Request approved
+          </h2>
           <p class="text-sm text-slate-500 dark:text-slate-400">
             The hours of {{ request?.employeeName }} on {{ dateLabel }} have been updated. You can
             close this page.
@@ -128,6 +142,26 @@ watch(token, load, { immediate: true });
             <div>
               <dt class="text-slate-500 dark:text-slate-400">Date</dt>
               <dd class="font-medium text-slate-900 dark:text-slate-100">{{ dateLabel }}</dd>
+            </div>
+            <div>
+              <dt class="text-slate-500 dark:text-slate-400">Logged now</dt>
+              <dd v-if="!request.loggedSessions.length" class="text-slate-700 dark:text-slate-300">
+                Nothing
+              </dd>
+              <dd
+                v-for="(session, i) in request.loggedSessions"
+                :key="i"
+                class="text-slate-700 dark:text-slate-300 tabular-nums"
+              >
+                {{ toTimeString(session.clockIn) }} – {{ toTimeString(session.clockOut) || "no clock-out" }}
+                <span
+                  v-for="(pause, j) in session.breaks"
+                  :key="j"
+                  class="block text-slate-500 dark:text-slate-400"
+                >
+                  Break {{ toTimeString(pause.breakStart) }} – {{ toTimeString(pause.breakEnd) || "not ended" }}
+                </span>
+              </dd>
             </div>
             <div>
               <dt class="text-slate-500 dark:text-slate-400">Requested hours</dt>
@@ -166,7 +200,7 @@ watch(token, load, { immediate: true });
               {{ approving ? "Approving…" : "Approve" }}
             </Button>
             <p class="text-xs text-center text-slate-500 dark:text-slate-400">
-              Approving replaces the logged hours of this day. To reject it instead,
+              Approving replaces what is logged now with the requested hours. To reject it instead,
               <RouterLink to="/admin/adjustment-requests" class="font-medium text-primary hover:underline">
                 open it in the app</RouterLink>.
             </p>
