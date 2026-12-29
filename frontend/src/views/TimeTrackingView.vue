@@ -19,6 +19,7 @@ import { holidayService, type PublicHoliday, type DayOfWeek } from "@/services/h
 import { useClockEventsStore } from "@/composables/useClockEventsStore";
 import { useAppToast } from "@/composables/useAppToast";
 import { extractApiError } from "@/utils/apiError";
+import { breakSecondsRemaining } from "@/lib/breakCountdown";
 import { formatDuration, formatSignedDuration } from "@/lib/hours";
 import DaySessionsEditor from "@/components/DaySessionsEditor.vue";
 import {
@@ -283,8 +284,12 @@ const completedBreakSecondsToday = computed<number>(() => {
 const breakRemainingSeconds = computed<number | null>(() => {
   const minimum = schedule.value?.minimumBreakMinutes;
   if (!minimum || !isOnBreak.value) return null;
-  const remaining = minimum * 60 - completedBreakSecondsToday.value - breakElapsedSeconds.value;
-  return remaining > 0 ? remaining : 0;
+  return breakSecondsRemaining({
+    minimumMinutes: minimum,
+    completedSeconds: completedBreakSecondsToday.value,
+    elapsedSeconds: breakElapsedSeconds.value,
+    offsetMinutes: minuteOffset.value,
+  });
 });
 
 const breakMinimumReached = computed(() => {
@@ -1068,9 +1073,10 @@ onUnmounted(() => {
                 </template>
               </div>
 
-              <!-- Time offset adjuster (only when an action is available) -->
+              <!-- Time offset adjuster (only when an action is available, or to undo an offset that
+                   makes ending the break wait) -->
               <div
-                v-if="canClockIn || canClockOut || canStartBreak || canEndBreak"
+                v-if="canClockIn || canClockOut || canStartBreak || canEndBreak || minuteOffset !== 0"
                 class="flex items-center justify-center gap-4"
               >
                 <Button variant="outline" size="icon" :disabled="minuteOffset <= -5" @click="adjustMinutes(-1)">
