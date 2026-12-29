@@ -19,7 +19,9 @@ public class AuthorizationContractTests
             "InvitesController.ValidateToken",
             "SetupController.Complete",
             "SetupController.GetStatus",
-            "TimeAdjustmentRequestsController.Approve",
+            "TimeAdjustmentRequestsController.ApproveByEmail",
+            "TimeAdjustmentRequestsController.PreviewEmailApproval",
+            "TimeAdjustmentRequestsController.RedirectOldApprovalLink",
     ];
 
     /// <summary>Endpoints that require the Admin role.</summary>
@@ -203,7 +205,7 @@ public class AuthorizationContractTests
         var tokenScoped = new Dictionary<string, string>
         {
             ["CalendarController.GetFeed"] = "{token}",
-            ["TimeAdjustmentRequestsController.Approve"] = "{token}",
+            ["TimeAdjustmentRequestsController.RedirectOldApprovalLink"] = "{token}",
             ["InvitesController.ValidateToken"] = "validate",
         };
 

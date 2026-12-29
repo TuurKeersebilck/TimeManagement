@@ -106,7 +106,7 @@ public class TimeAdjustmentRequestServiceTests(PostgresFixture fixture) : Databa
     }
 
     [Fact]
-    public async Task Create_EmailsTheAdminAnApprovalLinkContainingTheRawToken()
+    public async Task Create_EmailsTheAdminAReviewLinkContainingTheRawToken()
     {
         var user = await ArrangeUserAsync();
 
@@ -119,9 +119,9 @@ public class TimeAdjustmentRequestServiceTests(PostgresFixture fixture) : Databa
 
         var call = _email.ReceivedCalls().Single(c => c.GetMethodInfo().Name == nameof(IEmailService.SendAdjustmentRequestEmailAsync));
         var link = (string)call.GetArguments()[6]!;
-        var rawToken = link.Split('/').Last();
+        var rawToken = Uri.UnescapeDataString(link.Split("#token=").Last());
 
-        Assert.StartsWith($"{BaseUrl}/api/timeadjustmentrequests/approve/", link);
+        Assert.StartsWith($"{BaseUrl}/approve-adjustment#token=", link);
         // The raw token is only ever in the email; the database keeps its hash.
         var saved = await NewContext().TimeAdjustmentRequests.SingleAsync();
         Assert.Equal(saved.ApprovalTokenHash, HashToken(rawToken));
@@ -326,7 +326,72 @@ public class TimeAdjustmentRequestServiceTests(PostgresFixture fixture) : Databa
 
         var call = _email.ReceivedCalls()
             .Last(c => c.GetMethodInfo().Name == nameof(IEmailService.SendAdjustmentRequestEmailAsync));
-        return ((string)call.GetArguments()[6]!).Split('/').Last();
+        var link = new Uri((string)call.GetArguments()[6]!);
+        Assert.Equal("/approve-adjustment", link.AbsolutePath);
+        Assert.StartsWith("#token=", link.Fragment);
+        return Uri.UnescapeDataString(link.Fragment["#token=".Length..]);
+    }
+
+    private async Task<string> ArrangePendingRequestAsync(User user, string snapshotJson, DateTimeOffset expiresAt)
+    {
+        var rawToken = Guid.NewGuid().ToString();
+        Db.TimeAdjustmentRequests.Add(new TimeAdjustmentRequest
+        {
+            UserId = user.Id,
+            Date = Date,
+            DesiredDaySnapshot = snapshotJson,
+            Reason = "r",
+            Status = AdjustmentRequestStatus.Pending,
+            ApprovalTokenHash = HashToken(rawToken),
+            ExpiresAt = expiresAt,
+            RequestedAt = DateTimeOffset.UtcNow.AddDays(-31),
+        });
+        await Db.SaveChangesAsync();
+        return rawToken;
+    }
+
+    [Fact]
+    public async Task Create_EmailsALinkThatKeepsTheTokenOutOfTheRequestedUrl()
+    {
+        var user = await ArrangeUserAsync();
+        var token = await CreateAndCaptureTokenAsync(user, Snapshot(Session(At(9), At(17))));
+
+        var link = (string)_email.ReceivedCalls()
+            .Last(c => c.GetMethodInfo().Name == nameof(IEmailService.SendAdjustmentRequestEmailAsync))
+            .GetArguments()[6]!;
+
+        Assert.StartsWith(BaseUrl, link);
+        // Everything before the '#' is what a server or mail scanner requests.
+        Assert.DoesNotContain(token, link[..link.IndexOf('#')]);
+    }
+
+    [Fact]
+    public void ReviewLink_EscapesTheTokenSoAnOldLinkCannotAddToTheUrl()
+        => Assert.Equal("https://logr.example.test/approve-adjustment#token=a%26b%23c%2F..",
+            TimeAdjustmentRequestService.BuildReviewLink("https://logr.example.test/", "a&b#c/.."));
+
+    [Fact]
+    public async Task Preview_ByToken_ShowsTheRequestAndChangesNothing()
+    {
+        var user = await ArrangeUserAsync();
+        var token = await CreateAndCaptureTokenAsync(
+            user, Snapshot(Session(At(9), At(17), null, Break(At(12), At(12, 30)))));
+
+        // Opened more than once: a mail scanner first, then the admin.
+        await NewService().GetApprovalPreviewAsync(token);
+        var preview = await NewService().GetApprovalPreviewAsync(token);
+
+        Assert.Equal(user.FullName, preview.EmployeeName);
+        Assert.Equal(Date, preview.Date);
+        Assert.Equal("Forgot to clock out", preview.Reason);
+        var session = Assert.Single(preview.DesiredDaySnapshot.Sessions);
+        Assert.Equal(At(9), session.ClockIn);
+        Assert.Equal(At(12, 30), Assert.Single(session.Breaks).BreakEnd);
+
+        var saved = await NewContext().TimeAdjustmentRequests.SingleAsync();
+        Assert.Equal(AdjustmentRequestStatus.Pending, saved.Status);
+        Assert.False(saved.TokenUsed);
+        Assert.Empty(await NewContext().WorkSessions.ToListAsync());
     }
 
     [Fact]
@@ -335,9 +400,8 @@ public class TimeAdjustmentRequestServiceTests(PostgresFixture fixture) : Databa
         var user = await ArrangeUserAsync();
         var token = await CreateAndCaptureTokenAsync(user, Snapshot(Session(At(9), At(17))));
 
-        var message = await NewService().ApproveAsync(token);
+        await NewService().ApproveByTokenAsync(token);
 
-        Assert.StartsWith("Approved.", message);
         var saved = await NewContext().TimeAdjustmentRequests.SingleAsync();
         Assert.Equal(AdjustmentRequestStatus.Approved, saved.Status);
         Assert.True(saved.TokenUsed);
@@ -347,6 +411,10 @@ public class TimeAdjustmentRequestServiceTests(PostgresFixture fixture) : Databa
         Assert.Equal(At(9), session.ClockIn);
         Assert.Equal(At(17), session.ClockOut);
         Assert.Equal(WorkSessionStatus.Closed, session.Status);
+
+        await _notifications.Received(1).NotifyUserAsync(
+            user.Id, Arg.Any<string>(), NotificationType.AdjustmentApproved, Arg.Any<CancellationToken>());
+        await _email.Received(1).SendAdjustmentOutcomeEmailAsync(user.Email!, user.FullName, Date, true);
     }
 
     [Fact]
@@ -354,38 +422,79 @@ public class TimeAdjustmentRequestServiceTests(PostgresFixture fixture) : Databa
     {
         var user = await ArrangeUserAsync();
         var token = await CreateAndCaptureTokenAsync(user, Snapshot(Session(At(9), At(17))));
-        await NewService().ApproveAsync(token);
+        await NewService().ApproveByTokenAsync(token);
 
-        var message = await NewService().ApproveAsync(token);
+        var ex = await Assert.ThrowsAsync<ValidationException>(() => NewService().ApproveByTokenAsync(token));
 
-        Assert.Equal("This approval link has already been used.", message);
+        Assert.Equal("This request has already been approved.", ex.Message);
+        await Assert.ThrowsAsync<ValidationException>(() => NewService().GetApprovalPreviewAsync(token));
         Assert.Equal(1, await NewContext().WorkSessions.CountAsync()); // not applied twice
     }
 
     [Fact]
-    public async Task Approve_RejectsAnUnknownToken()
-        => Assert.Equal("Invalid or unknown approval link.",
-            await NewService().ApproveAsync("not-a-real-token"));
-
-    [Fact]
-    public async Task Approve_RejectsAnExpiredToken()
+    public async Task Approve_AtTheSameMomentByTokenAndByAdmin_AppliesTheDayOnce()
     {
         var user = await ArrangeUserAsync();
-        var rawToken = Guid.NewGuid().ToString();
-        Db.TimeAdjustmentRequests.Add(new TimeAdjustmentRequest
-        {
-            UserId = user.Id,
-            Date = Date,
-            DesiredDaySnapshot = ToJson(Snapshot(Session(At(9), At(17)))),
-            Reason = "r",
-            Status = AdjustmentRequestStatus.Pending,
-            ApprovalTokenHash = HashToken(rawToken),
-            ExpiresAt = DateTimeOffset.UtcNow.AddDays(-1),
-            RequestedAt = DateTimeOffset.UtcNow.AddDays(-31),
-        });
+        var admin = Db.AddUser(role: UserRole.Admin);
         await Db.SaveChangesAsync();
+        var token = await CreateAndCaptureTokenAsync(user, Snapshot(Session(At(9), At(17))));
+        var id = (await NewContext().TimeAdjustmentRequests.SingleAsync()).Id;
 
-        Assert.Equal("This approval link has expired.", await NewService().ApproveAsync(rawToken));
+        // Another review holds the request's row, so both approvals below have read it as pending
+        // and are waiting on the claim when it lets go.
+        var holder = NewContext();
+        await using var transaction = await holder.Database.BeginTransactionAsync();
+        await holder.Database.ExecuteSqlAsync($"SELECT 1 FROM \"TimeAdjustmentRequests\" WHERE \"Id\" = {id} FOR UPDATE");
+
+        var approvals = new[]
+        {
+            Record.ExceptionAsync(() => NewService().ApproveByTokenAsync(token)),
+            Record.ExceptionAsync(() => NewService().ApproveByIdAsync(id, admin.Id)),
+        };
+        await WaitForBlockedQueriesAsync(2);
+        await transaction.RollbackAsync();
+        var outcomes = await Task.WhenAll(approvals);
+
+        Assert.IsType<ValidationException>(Assert.Single(outcomes, e => e != null));
+        Assert.Equal(1, await NewContext().WorkSessions.CountAsync());
+    }
+
+    /// <summary>Waits until that many queries on this test's database are waiting for a row lock.</summary>
+    private async Task WaitForBlockedQueriesAsync(int count)
+    {
+        var context = NewContext();
+        for (var attempt = 0; attempt < 100; attempt++)
+        {
+            var waiting = await context.Database.SqlQuery<int>(
+                $"""SELECT count(*)::int AS "Value" FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'""")
+                .SingleAsync();
+            if (waiting >= count) return;
+            await Task.Delay(50);
+        }
+        Assert.Fail($"Expected {count} queries to be waiting for the row lock.");
+    }
+
+    [Fact]
+    public async Task Approve_RejectsAnUnknownToken()
+    {
+        var ex = await Assert.ThrowsAsync<ValidationException>(
+            () => NewService().ApproveByTokenAsync("not-a-real-token"));
+
+        Assert.Equal("Invalid or unknown approval link.", ex.Message);
+    }
+
+    [Fact]
+    public async Task ApproveAndPreview_RefuseAnExpiredToken()
+    {
+        var user = await ArrangeUserAsync();
+        var token = await ArrangePendingRequestAsync(
+            user, ToJson(Snapshot(Session(At(9), At(17)))), DateTimeOffset.UtcNow.AddDays(-1));
+
+        var approve = await Assert.ThrowsAsync<ValidationException>(() => NewService().ApproveByTokenAsync(token));
+        var preview = await Assert.ThrowsAsync<ValidationException>(() => NewService().GetApprovalPreviewAsync(token));
+
+        Assert.Equal("This approval link has expired.", approve.Message);
+        Assert.Equal("This approval link has expired.", preview.Message);
         Assert.Empty(await NewContext().WorkSessions.ToListAsync());
     }
 
@@ -397,9 +506,9 @@ public class TimeAdjustmentRequestServiceTests(PostgresFixture fixture) : Databa
         Db.AddSettlement(user.Id, Date.Year, Date.Month, SettlementStatus.Settled);
         await Db.SaveChangesAsync();
 
-        var message = await NewService().ApproveAsync(token);
+        var ex = await Assert.ThrowsAsync<ValidationException>(() => NewService().ApproveByTokenAsync(token));
 
-        Assert.Contains("automatically rejected", message);
+        Assert.Contains("automatically rejected", ex.Message);
         var saved = await NewContext().TimeAdjustmentRequests.SingleAsync();
         Assert.Equal(AdjustmentRequestStatus.Rejected, saved.Status);
         Assert.True(saved.TokenUsed);
@@ -407,24 +516,31 @@ public class TimeAdjustmentRequestServiceTests(PostgresFixture fixture) : Databa
     }
 
     [Fact]
-    public async Task Approve_ByToken_AutoRejectsAnUnreadableSnapshot()
+    public async Task Approve_ByToken_RefusesAnUnreadableSnapshot()
     {
         var user = await ArrangeUserAsync();
-        var rawToken = Guid.NewGuid().ToString();
-        Db.TimeAdjustmentRequests.Add(new TimeAdjustmentRequest
-        {
-            UserId = user.Id,
-            Date = Date,
-            DesiredDaySnapshot = "{ this is not json",
-            Reason = "r",
-            Status = AdjustmentRequestStatus.Pending,
-            ApprovalTokenHash = HashToken(rawToken),
-            ExpiresAt = DateTimeOffset.UtcNow.AddDays(30),
-            RequestedAt = DateTimeOffset.UtcNow,
-        });
-        await Db.SaveChangesAsync();
+        var token = await ArrangePendingRequestAsync(user, "{ this is not json", DateTimeOffset.UtcNow.AddDays(30));
 
-        Assert.Contains("invalid snapshot", await NewService().ApproveAsync(rawToken));
+        var ex = await Assert.ThrowsAsync<ValidationException>(() => NewService().ApproveByTokenAsync(token));
+
+        Assert.Contains("invalid snapshot", ex.Message);
+    }
+
+    [Fact]
+    public async Task Approve_WhenASessionInTheRequestIsGone_SaysSoAndLeavesItPending()
+    {
+        var user = await ArrangeUserAsync();
+        var session = Db.AddClosedSession(user.Id, Date, TimeSpan.FromHours(9), TimeSpan.FromHours(16));
+        await Db.SaveChangesAsync();
+        var token = await CreateAndCaptureTokenAsync(user, Snapshot(Session(At(9), At(17), session.Id)));
+        await NewContext().WorkSessions.ExecuteDeleteAsync();
+
+        var ex = await Assert.ThrowsAsync<ValidationException>(() => NewService().ApproveByTokenAsync(token));
+
+        Assert.Contains("changed after the request was sent", ex.Message);
+        var saved = await NewContext().TimeAdjustmentRequests.SingleAsync();
+        Assert.Equal(AdjustmentRequestStatus.Pending, saved.Status);
+        Assert.False(saved.TokenUsed);
     }
 
     // ── Approval and rejection by an admin ────────────────────────────────────

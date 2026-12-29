@@ -21,10 +21,14 @@ public class TimeAdjustmentRequestService(
 {
     private const int TokenExpiryDays = 30;
 
+    private const string DayChangedMessage =
+        "The hours of this day were changed after the request was sent, so it can't be applied. " +
+        "Reject it and ask for a new request, or edit the day directly.";
+
     public async Task<AdjustmentRequestDto> CreateRequestAsync(
         string userId,
         CreateAdjustmentRequestDto dto,
-        string approvalBaseUrl,
+        string appUrl,
         CancellationToken ct = default)
     {
         ValidateSnapshot(dto.DesiredDaySnapshot);
@@ -65,7 +69,7 @@ public class TimeAdjustmentRequestService(
         await db.SaveChangesAsync(ct);
 
         var user = await userManager.FindByIdAsync(userId);
-        var approveLink = $"{approvalBaseUrl.TrimEnd('/')}/api/timeadjustmentrequests/approve/{rawToken}";
+        var reviewLink = BuildReviewLink(appUrl, rawToken);
         var summary = FormatSnapshotSummary(dto.DesiredDaySnapshot);
 
         var config = await db.AppConfigurations.FirstOrDefaultAsync(ct);
@@ -77,7 +81,7 @@ public class TimeAdjustmentRequestService(
             {
                 await emailService.SendAdjustmentRequestEmailAsync(
                     notificationEmail, "Admin", user?.FullName ?? "Unknown",
-                    dto.Date, summary, dto.Reason, approveLink);
+                    dto.Date, summary, dto.Reason, reviewLink);
             }
             catch (Exception ex)
             {
@@ -150,86 +154,46 @@ public class TimeAdjustmentRequestService(
             .ToListAsync(ct);
     }
 
-    public async Task<string> ApproveAsync(string rawToken, CancellationToken ct = default)
+    public async Task<AdjustmentApprovalPreviewDto> GetApprovalPreviewAsync(string rawToken, CancellationToken ct = default)
     {
-        var tokenHash = HashToken(rawToken);
+        var request = await LoadByTokenAsync(rawToken, ct);
 
-        var request = await db.TimeAdjustmentRequests
-            .Include(r => r.User)
-            .FirstOrDefaultAsync(r => r.ApprovalTokenHash == tokenHash, ct);
-
-        if (request == null) return "Invalid or unknown approval link.";
-        if (request.TokenUsed) return "This approval link has already been used.";
-        if (request.ExpiresAt < DateTimeOffset.UtcNow) return "This approval link has expired.";
-        if (request.Status != AdjustmentRequestStatus.Pending)
-            return $"This request has already been {request.Status.ToString().ToLower()}.";
-
-        DesiredDaySnapshotDto snapshot;
-        try
+        return new AdjustmentApprovalPreviewDto
         {
-            snapshot = JsonSerializer.Deserialize<DesiredDaySnapshotDto>(request.DesiredDaySnapshot,
-                new JsonSerializerOptions { PropertyNameCaseInsensitive = true })
-                ?? throw new InvalidOperationException("Null snapshot");
-        }
-        catch
-        {
-            return "This request has an invalid snapshot and cannot be approved.";
-        }
+            EmployeeName = request.User.FullName,
+            Date = request.Date,
+            DesiredDaySnapshot = ParseSnapshot(request),
+            Reason = request.Reason,
+            RequestedAt = request.RequestedAt,
+        };
+    }
 
+    public async Task ApproveByTokenAsync(string rawToken, CancellationToken ct = default)
+    {
+        var request = await LoadByTokenAsync(rawToken, ct);
+        var snapshot = ParseSnapshot(request);
+
+        // Nobody can act on these from the email, so the request is closed instead of left pending.
         try { ValidateSnapshot(snapshot); }
         catch (ValidationException ex)
         {
-            request.Status = AdjustmentRequestStatus.Rejected;
-            request.TokenUsed = true;
-            request.ReviewedAt = DateTimeOffset.UtcNow;
-            await db.SaveChangesAsync(ct);
-            return $"Request was automatically rejected: {ex.Message}";
+            await ClaimAsync(request.Id, AdjustmentRequestStatus.Rejected, null, ct);
+            throw new ValidationException($"Request was automatically rejected: {ex.Message}");
         }
 
         if (await SettlementLockHelper.IsMonthSettledAsync(db, request.UserId, request.Date, ct))
         {
-            request.Status = AdjustmentRequestStatus.Rejected;
-            request.TokenUsed = true;
-            request.ReviewedAt = DateTimeOffset.UtcNow;
-            await db.SaveChangesAsync(ct);
-            return "Request was automatically rejected: the month has already been settled.";
+            await ClaimAsync(request.Id, AdjustmentRequestStatus.Rejected, null, ct);
+            throw new ValidationException("Request was automatically rejected: the month has already been settled.");
         }
 
-        await ReconcileWorkSessionsAsync(request.UserId, request.Date, snapshot, ct);
-
-        request.Status = AdjustmentRequestStatus.Approved;
-        request.TokenUsed = true;
-        request.ReviewedAt = DateTimeOffset.UtcNow;
-        await db.SaveChangesAsync(ct);
-
-        logger.LogInformation("Adjustment request {RequestId} approved via token.", request.Id);
-
-        var msg = $"Your time adjustment request for {request.Date:d MMM yyyy} has been approved.";
-        try { await notificationService.NotifyUserAsync(request.UserId, msg, NotificationType.AdjustmentApproved, ct); }
-        catch (Exception ex) { logger.LogError(ex, "Failed to send approval notification for {RequestId}", request.Id); }
-
-        if (!string.IsNullOrEmpty(request.User.Email))
-        {
-            try { await emailService.SendAdjustmentOutcomeEmailAsync(request.User.Email, request.User.FullName, request.Date, approved: true); }
-            catch (Exception ex) { logger.LogError(ex, "Failed to send approval email for {RequestId}", request.Id); }
-        }
-
-        return $"Approved. Time log for {request.User.FullName} on {request.Date:yyyy-MM-dd} has been updated.";
+        await ApplyApprovalAsync(request, snapshot, adminUserId: null, ct);
     }
 
     public async Task ApproveByIdAsync(int requestId, string adminUserId, CancellationToken ct = default)
     {
-        var request = await db.TimeAdjustmentRequests
-            .Include(r => r.User)
-            .FirstOrDefaultAsync(r => r.Id == requestId, ct)
-            ?? throw new ResourceNotFoundException("Adjustment request not found.");
-
-        if (request.Status != AdjustmentRequestStatus.Pending)
-            throw new ValidationException($"This request has already been {request.Status.ToString().ToLower()}.");
-
-        var snapshot = JsonSerializer.Deserialize<DesiredDaySnapshotDto>(request.DesiredDaySnapshot,
-            new JsonSerializerOptions { PropertyNameCaseInsensitive = true })
-            ?? throw new ValidationException("Adjustment request has an invalid snapshot.");
+        var request = await LoadForReviewAsync(requestId, ct);
+        var snapshot = ParseSnapshot(request);
 
         ValidateSnapshot(snapshot);
 
@@ -237,53 +201,136 @@ public class TimeAdjustmentRequestService(
             throw new ValidationException(
                 "Cannot approve an adjustment request for a month that has already been settled.");
 
-        await ReconcileWorkSessionsAsync(request.UserId, request.Date, snapshot, ct);
-
-        request.Status = AdjustmentRequestStatus.Approved;
-        request.TokenUsed = true;
-        request.ReviewedAt = DateTimeOffset.UtcNow;
-        request.ReviewedByUserId = adminUserId;
-        await db.SaveChangesAsync(ct);
-
-        logger.LogInformation("Adjustment request {RequestId} approved by admin {AdminId}.", requestId, adminUserId);
-
-        var msg = $"Your time adjustment request for {request.Date:d MMM yyyy} has been approved.";
-        try { await notificationService.NotifyUserAsync(request.UserId, msg, NotificationType.AdjustmentApproved, ct); }
-        catch (Exception ex) { logger.LogError(ex, "Failed to send approval notification for {RequestId}", requestId); }
-
-        if (!string.IsNullOrEmpty(request.User.Email))
-        {
-            try { await emailService.SendAdjustmentOutcomeEmailAsync(request.User.Email, request.User.FullName, request.Date, approved: true); }
-            catch (Exception ex) { logger.LogError(ex, "Failed to send approval email for {RequestId}", requestId); }
-        }
+        await ApplyApprovalAsync(request, snapshot, adminUserId, ct);
     }
 
     public async Task RejectAsync(int requestId, string adminUserId, CancellationToken ct = default)
     {
+        var request = await LoadForReviewAsync(requestId, ct);
+
+        await ClaimAsync(request.Id, AdjustmentRequestStatus.Rejected, adminUserId, ct);
+
+        logger.LogInformation("Adjustment request {RequestId} rejected by admin {AdminId}.", requestId, adminUserId);
+
+        await NotifyEmployeeOfOutcomeAsync(request, approved: false, ct);
+    }
+
+    // ── Review helpers ────────────────────────────────────────────────────────
+
+    /// <summary>
+    /// The page in the app where the emailed link leads. The token sits in the fragment, which a
+    /// browser never sends to a server, so it stays out of proxy and access logs. Opening the page
+    /// changes nothing: only its Approve button does (mail scanners open every link in an email).
+    /// Must match the frontend route "approve-adjustment".
+    /// </summary>
+    public static string BuildReviewLink(string appUrl, string rawToken) =>
+        $"{appUrl.TrimEnd('/')}/approve-adjustment#token={Uri.EscapeDataString(rawToken)}";
+
+    /// <summary>The pending request an emailed token belongs to; refuses an unknown, used or expired one.</summary>
+    private async Task<TimeAdjustmentRequest> LoadByTokenAsync(string rawToken, CancellationToken ct)
+    {
+        var tokenHash = HashToken(rawToken);
+
         var request = await db.TimeAdjustmentRequests
+            .AsNoTracking()
+            .Include(r => r.User)
+            .FirstOrDefaultAsync(r => r.ApprovalTokenHash == tokenHash, ct)
+            ?? throw new ValidationException("Invalid or unknown approval link.");
+
+        if (request.Status != AdjustmentRequestStatus.Pending)
+            throw new ValidationException(AlreadyReviewedMessage(request.Status));
+        if (request.TokenUsed)
+            throw new ValidationException("This approval link has already been used.");
+        if (request.ExpiresAt < DateTimeOffset.UtcNow)
+            throw new ValidationException("This approval link has expired.");
+
+        return request;
+    }
+
+    private async Task<TimeAdjustmentRequest> LoadForReviewAsync(int requestId, CancellationToken ct)
+    {
+        var request = await db.TimeAdjustmentRequests
+            .AsNoTracking()
             .Include(r => r.User)
             .FirstOrDefaultAsync(r => r.Id == requestId, ct)
             ?? throw new ResourceNotFoundException("Adjustment request not found.");
 
         if (request.Status != AdjustmentRequestStatus.Pending)
-            throw new ValidationException($"This request has already been {request.Status.ToString().ToLower()}.");
+            throw new ValidationException(AlreadyReviewedMessage(request.Status));
 
-        request.Status = AdjustmentRequestStatus.Rejected;
-        request.ReviewedAt = DateTimeOffset.UtcNow;
-        request.ReviewedByUserId = adminUserId;
-        request.TokenUsed = true;
-        await db.SaveChangesAsync(ct);
+        return request;
+    }
 
-        logger.LogInformation("Adjustment request {RequestId} rejected by admin {AdminId}.", requestId, adminUserId);
+    private static string AlreadyReviewedMessage(AdjustmentRequestStatus status) =>
+        $"This request has already been {status.ToString().ToLowerInvariant()}.";
 
-        var msg = $"Your time adjustment request for {request.Date:d MMM yyyy} has been rejected.";
-        try { await notificationService.NotifyUserAsync(request.UserId, msg, NotificationType.AdjustmentRejected, ct); }
-        catch (Exception ex) { logger.LogError(ex, "Failed to send rejection notification for {RequestId}", requestId); }
+    private static DesiredDaySnapshotDto ParseSnapshot(TimeAdjustmentRequest request)
+    {
+        try
+        {
+            var snapshot = JsonSerializer.Deserialize<DesiredDaySnapshotDto>(request.DesiredDaySnapshot,
+                new JsonSerializerOptions { PropertyNameCaseInsensitive = true });
+            if (snapshot != null) return snapshot;
+        }
+        catch (JsonException)
+        {
+            // Reported below, the same as an empty snapshot.
+        }
+
+        throw new ValidationException("This request has an invalid snapshot and cannot be approved.");
+    }
+
+    /// <summary>
+    /// Moves a pending request to its outcome in one statement, so two reviews at the same moment
+    /// (the emailed page and the admin list, or a double click) can't both go through.
+    /// </summary>
+    private async Task ClaimAsync(
+        int requestId, AdjustmentRequestStatus outcome, string? adminUserId, CancellationToken ct)
+    {
+        var now = DateTimeOffset.UtcNow;
+        var claimed = await db.TimeAdjustmentRequests
+            .Where(r => r.Id == requestId && r.Status == AdjustmentRequestStatus.Pending)
+            .ExecuteUpdateAsync(u => u
+                .SetProperty(r => r.Status, outcome)
+                .SetProperty(r => r.TokenUsed, true)
+                .SetProperty(r => r.ReviewedAt, now)
+                .SetProperty(r => r.ReviewedByUserId, adminUserId), ct);
+
+        if (claimed == 0)
+            throw new ValidationException("This request was just reviewed by someone else. Refresh to see its status.");
+    }
+
+    private async Task ApplyApprovalAsync(
+        TimeAdjustmentRequest request, DesiredDaySnapshotDto snapshot, string? adminUserId, CancellationToken ct)
+    {
+        // One transaction: if the day can't be rewritten, the request stays pending.
+        await using (var transaction = await db.Database.BeginTransactionAsync(ct))
+        {
+            await ClaimAsync(request.Id, AdjustmentRequestStatus.Approved, adminUserId, ct);
+            await ReconcileWorkSessionsAsync(request.UserId, request.Date, snapshot, ct);
+            await db.SaveChangesAsync(ct);
+            await transaction.CommitAsync(ct);
+        }
+
+        logger.LogInformation("Adjustment request {RequestId} approved by {Reviewer}.",
+            request.Id, adminUserId is null ? "emailed token" : $"admin {adminUserId}");
+
+        await NotifyEmployeeOfOutcomeAsync(request, approved: true, ct);
+    }
+
+    private async Task NotifyEmployeeOfOutcomeAsync(TimeAdjustmentRequest request, bool approved, CancellationToken ct)
+    {
+        var outcome = approved ? "approved" : "rejected";
+
+        var msg = $"Your time adjustment request for {request.Date:d MMM yyyy} has been {outcome}.";
+        var type = approved ? NotificationType.AdjustmentApproved : NotificationType.AdjustmentRejected;
+        try { await notificationService.NotifyUserAsync(request.UserId, msg, type, ct); }
+        catch (Exception ex) { logger.LogError(ex, "Failed to send {Outcome} notification for {RequestId}", outcome, request.Id); }
 
         if (!string.IsNullOrEmpty(request.User.Email))
         {
-            try { await emailService.SendAdjustmentOutcomeEmailAsync(request.User.Email, request.User.FullName, request.Date, approved: false); }
-            catch (Exception ex) { logger.LogError(ex, "Failed to send rejection email for {RequestId}", requestId); }
+            try { await emailService.SendAdjustmentOutcomeEmailAsync(request.User.Email, request.User.FullName, request.Date, approved); }
+            catch (Exception ex) { logger.LogError(ex, "Failed to send {Outcome} email for {RequestId}", outcome, request.Id); }
         }
     }
 
@@ -318,7 +365,8 @@ public class TimeAdjustmentRequestService(
             WorkSession session;
             if (sessionDto.WorkSessionId.HasValue)
             {
-                session = existing.First(s => s.Id == sessionDto.WorkSessionId.Value);
+                session = existing.FirstOrDefault(s => s.Id == sessionDto.WorkSessionId.Value)
+                    ?? throw new ValidationException(DayChangedMessage);
                 // Update effective times only — ServerStamps are immutable once set.
                 session.ClockIn = clockIn;
                 session.ClockOut = clockOut;
@@ -356,7 +404,8 @@ public class TimeAdjustmentRequestService(
 
                 if (breakDto.BreakRecordId.HasValue)
                 {
-                    var existingBreak = session.Breaks.First(b => b.Id == breakDto.BreakRecordId.Value);
+                    var existingBreak = session.Breaks.FirstOrDefault(b => b.Id == breakDto.BreakRecordId.Value)
+                        ?? throw new ValidationException(DayChangedMessage);
                     // Update effective times only — ServerStamps are immutable once set.
                     existingBreak.BreakStart = bStart;
                     existingBreak.BreakEnd = bEnd;

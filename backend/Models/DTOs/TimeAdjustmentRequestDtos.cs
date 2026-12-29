@@ -92,6 +92,24 @@ public class AdjustmentRequestDto
     public bool IsAdminEdit { get; set; }
 }
 
+/// <summary>The token from the emailed link, sent in the body so it never ends up in a URL or log.</summary>
+public class AdjustmentApprovalTokenDto
+{
+    [Required]
+    [MaxLength(200)]
+    public string Token { get; set; } = string.Empty;
+}
+
+/// <summary>What an admin sees before approving a request from the emailed link.</summary>
+public class AdjustmentApprovalPreviewDto
+{
+    public string EmployeeName { get; set; } = string.Empty;
+    public DateOnly Date { get; set; }
+    public DesiredDaySnapshotDto DesiredDaySnapshot { get; set; } = new();
+    public string Reason { get; set; } = string.Empty;
+    public DateTimeOffset RequestedAt { get; set; }
+}
+
 // ── TimeBankAdjustment DTOs ────────────────────────────────────────────────────
 
 public class CreateTimeBankAdjustmentDto

@@ -15,7 +15,7 @@ public interface IEmailService
         DateOnly date,
         string sessionsSummary,
         string reason,
-        string approveLink);
+        string reviewLink);
 
     Task SendMissedClockInReminderAsync(string toEmail, string toName, DateOnly missedDate);
 

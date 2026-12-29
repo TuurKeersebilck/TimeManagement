@@ -15,6 +15,8 @@ public class TimeAdjustmentRequestsController(
     IConfiguration configuration,
     UserManager<User> userManager) : ApiControllerBase(userManager)
 {
+    private readonly string _appUrl = configuration["AppUrl"] ?? "http://localhost:5173";
+
     [HttpPost]
     [Authorize(AuthenticationSchemes = JwtBearerDefaults.AuthenticationScheme)]
     public async Task<ActionResult<AdjustmentRequestDto>> Create(
@@ -24,8 +26,7 @@ public class TimeAdjustmentRequestsController(
         var user = await GetCurrentUserAsync();
         if (user == null) return Unauthorized();
 
-        var backendUrl = BuildBackendUrl();
-        var result = await service.CreateRequestAsync(user.Id, dto, backendUrl, ct);
+        var result = await service.CreateRequestAsync(user.Id, dto, _appUrl, ct);
         return Ok(result);
     }
 
@@ -84,49 +85,30 @@ public class TimeAdjustmentRequestsController(
     }
 
     /// <summary>
-    /// One-click approve link from admin email. Returns an HTML confirmation page.
-    /// No authentication required — the token itself is the credential.
+    /// The request behind an emailed link, for the confirmation page in the app. Reads only; a POST
+    /// so the token travels in the body. No authentication: the token itself is the credential.
+    /// </summary>
+    [HttpPost("email-approval/preview")]
+    [AllowAnonymous]
+    public async Task<ActionResult<AdjustmentApprovalPreviewDto>> PreviewEmailApproval(
+        [FromBody] AdjustmentApprovalTokenDto dto, CancellationToken ct)
+        => Ok(await service.GetApprovalPreviewAsync(dto.Token, ct));
+
+    /// <summary>The Approve button on the confirmation page. The token itself is the credential.</summary>
+    [HttpPost("email-approval")]
+    [AllowAnonymous]
+    public async Task<IActionResult> ApproveByEmail([FromBody] AdjustmentApprovalTokenDto dto, CancellationToken ct)
+    {
+        await service.ApproveByTokenAsync(dto.Token, ct);
+        return NoContent();
+    }
+
+    /// <summary>
+    /// The link in emails sent before the confirmation page existed (valid for 30 days). Only sends
+    /// the browser on to that page: a GET must never approve, since mail scanners open every link.
     /// </summary>
     [HttpGet("approve/{token}")]
     [AllowAnonymous]
-    public async Task<ContentResult> Approve(string token, CancellationToken ct)
-    {
-        var message = await service.ApproveAsync(token, ct);
-
-        var html = $$"""
-            <!doctype html>
-            <html lang="en">
-            <head>
-              <meta charset="utf-8" />
-              <meta name="viewport" content="width=device-width, initial-scale=1" />
-              <title>Time Adjustment</title>
-              <style>
-                body { font-family: sans-serif; display: flex; align-items: center; justify-content: center;
-                        min-height: 100vh; margin: 0; background: #f8fafc; }
-                .card { background: #fff; border-radius: 12px; padding: 40px 48px;
-                         box-shadow: 0 4px 24px rgba(0,0,0,.08); max-width: 420px; text-align: center; }
-                h2 { color: #1e293b; margin-top: 0; }
-                p { color: #475569; line-height: 1.6; }
-              </style>
-            </head>
-            <body>
-              <div class="card">
-                <h2>Time Adjustment</h2>
-                <p>{{System.Net.WebUtility.HtmlEncode(message)}}</p>
-              </div>
-            </body>
-            </html>
-            """;
-
-        return Content(html, "text/html");
-    }
-
-    private string BuildBackendUrl()
-    {
-        var configured = configuration["BackendUrl"];
-        if (!string.IsNullOrEmpty(configured))
-            return configured;
-
-        return $"{Request.Scheme}://{Request.Host}";
-    }
+    public IActionResult RedirectOldApprovalLink(string token)
+        => Redirect(TimeAdjustmentRequestService.BuildReviewLink(_appUrl, token));
 }
