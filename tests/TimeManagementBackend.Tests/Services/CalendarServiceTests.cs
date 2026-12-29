@@ -183,6 +183,6 @@ public class CalendarServiceTests(PostgresFixture fixture) : DatabaseTestBase(fi
 
     [Fact]
     public async Task Feed_RejectsAnUnknownUserOnRegenerate()
-        => await Assert.ThrowsAsync<InvalidOperationException>(() =>
+        => await Assert.ThrowsAsync<TimeManagementBackend.Exceptions.ResourceNotFoundException>(() =>
             NewService().RegenerateTokenAsync(Guid.NewGuid().ToString()));
 }

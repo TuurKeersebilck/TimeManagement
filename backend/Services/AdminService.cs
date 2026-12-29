@@ -2,7 +2,6 @@ using AutoMapper;
 using AutoMapper.QueryableExtensions;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.EntityFrameworkCore;
-using System.Globalization;
 using TimeManagementBackend.Data;
 using TimeManagementBackend.Exceptions;
 using TimeManagementBackend.Helpers;
@@ -296,6 +295,9 @@ public class AdminService(
         if (!user.IsDisabled)
             throw new Exceptions.ValidationException("Employee must be disabled before permanent deletion.");
 
+        // All or nothing: if the account itself can't be deleted, its hours have to stay too.
+        await using var tx = await _context.Database.BeginTransactionAsync(ct);
+
         // Delete all related data before removing the identity user record
         await _context.BreakRecords.Where(b => b.WorkSession.UserId == userId).ExecuteDeleteAsync(ct);
         await _context.WorkSessions.Where(s => s.UserId == userId).ExecuteDeleteAsync(ct);
@@ -313,7 +315,9 @@ public class AdminService(
 
         var result = await _userManager.DeleteAsync(user);
         if (!result.Succeeded)
-            throw new Exception(string.Join(", ", result.Errors.Select(e => e.Description)));
+            throw new Exceptions.ValidationException(string.Join(", ", result.Errors.Select(e => e.Description)));
+
+        await tx.CommitAsync(ct);
     }
 
     // ─── Vacation types ───────────────────────────────────────────────────────
@@ -637,145 +641,86 @@ public class AdminService(
     {
         var data = await LoadPayrollDataAsync(year, month, userId, ct);
 
-        var rows = new List<PayrollRow>();
-        var totalsByUser = new Dictionary<string, (long WorkedMinutes, long OvertimeMinutes, long FlexBalanceMinutes)>();
+        var days = new List<PayrollCsv.DayRow>();
+        var totals = new List<PayrollCsv.TotalsRow>();
 
-        foreach (var emp in data.Employees)
+        foreach (var employee in data.Employees)
         {
             // Same per-day numbers as the monthly settlement and the dashboard's flex balance
             // (auto-deducted minimum break, leave-adjusted targets), so the export reconciles with it.
-            var balance = await _overtimeService.CalculateAsync(emp.Id, year, month, ct);
-            var perDayByDate = balance.PerDay.ToDictionary(d => d.Date);
+            var balance = await _overtimeService.CalculateAsync(employee.Id, year, month, ct);
 
-            for (var date = data.MonthStart; date <= data.LastDate; date = date.AddDays(1))
-            {
-                var baseTarget = data.BaseWeekdayTarget(emp.Id, date.DayOfWeek);
-                data.HolidayByDate.TryGetValue(date, out var holidayName);
-                var isHoliday = baseTarget > 0 && holidayName != null;
-                var hasVacation = data.VacationsByUserDate.TryGetValue((emp.Id, date), out var vacation);
-                data.DaySummaries.TryGetValue((emp.Id, date), out var daySummary);
-                perDayByDate.TryGetValue(date, out var perDay);
-
-                // Exact minutes: the balance's per-day hours are rounded to 0.01h (< 30 s), so
-                // rounding back to minutes recovers the exact value; hours are only formatted
-                // (two decimals) when the row is written.
-                var workedMinutes = ToMinutes(perDay?.WorkedHours ?? 0m);
-                // Worked minus target, negative when short — the day's contribution to the flex
-                // balance (never negative for today, which isn't over yet, like the balance itself).
-                var overtimeMinutes = ToMinutes(perDay?.FlexDelta ?? 0m);
-                var hasWorked = workedMinutes > 0 || daySummary?.Sessions.Any(s => s.Status == WorkSessionStatus.Closed) == true;
-
-                if (baseTarget == 0 && !hasWorked && !hasVacation && !isHoliday)
-                    continue;
-
-                // A scheduled working day that the balance gives no target, without leave or a
-                // holiday explaining it, lies before the employee's start or after they left —
-                // not a "Missing Log", so leave it out like any other day they weren't employed.
-                var outsideEmployment = baseTarget > 0 && !isHoliday && !hasVacation && perDay?.TargetHours == 0;
-                if (outsideEmployment && !hasWorked)
-                    continue;
-
-                string leaveTypeCell;
-                if (isHoliday)
-                    leaveTypeCell = $"Holiday: {holidayName}";
-                else if (hasVacation)
-                    leaveTypeCell = vacation!.VacationTypeName;
-                else if (baseTarget > 0 && !hasWorked && daySummary?.HasOpenSession != true
-                         && perDay?.IsProvisional != true)
-                    leaveTypeCell = "Missing Log";
-                else
-                    leaveTypeCell = "";
-
-                rows.Add(new PayrollRow(
-                    date,
-                    emp.FullName,
-                    workedMinutes,
-                    overtimeMinutes,
-                    leaveTypeCell,
-                    hasVacation ? vacation!.Amount : null,
-                    hasWorked ? (daySummary?.WorkedFromHome == true ? "Yes" : "No") : ""));
-            }
-
-            // Totals over every day of the month, not only the rows written: skipped days (no
-            // target, nothing worked) contribute 0, so this equals the sum of the rows.
-            totalsByUser[emp.Id] = (
-                balance.PerDay.Sum(d => ToMinutes(d.WorkedHours)),
-                balance.PerDay.Sum(d => ToMinutes(d.FlexDelta)),
-                ToMinutes(balance.RunningBalanceHours));
+            days.AddRange(BuildPayrollDays(data, employee, balance));
+            totals.Add(BuildPayrollTotals(employee, balance, data.SettlementByUser.GetValueOrDefault(employee.Id)));
         }
 
-        var sb = new System.Text.StringBuilder();
-
-        // The daily table comes first so it can be read or copied as-is from row 1.
-        sb.AppendLine(CsvRow("Date", "Day", "Employee", "Hours Worked", "Overtime", "Leave Type", "Leave Days", "WFH"));
-        foreach (var row in rows.OrderBy(r => r.Date).ThenBy(r => r.EmployeeName))
-        {
-            sb.AppendLine(CsvRow(
-                row.Date.ToString("yyyy-MM-dd"),
-                row.Date.DayOfWeek.ToString(),
-                CsvEscape(row.EmployeeName),
-                FormatMinutesAsHours(row.WorkedMinutes),
-                FormatMinutesAsHours(row.OvertimeMinutes),
-                CsvEscape(row.LeaveType),
-                row.LeaveDays is { } days ? FormatHours(days) : "",
-                row.Wfh));
-        }
-
-        // Month totals: the daily overtime adds up to the flex balance; carry-overs and manual flex
-        // adjustments make up any difference. Then what was decided at settlement (blank until confirmed).
-        sb.AppendLine();
-        sb.AppendLine(CsvRow("Employee", "Total Hours Worked", "Total Overtime", "Adjustments", "Flex Balance",
-            "Approved Overtime (settlement)", "Outcome", "Notes"));
-        foreach (var emp in data.Employees)
-        {
-            data.SettlementByUser.TryGetValue(emp.Id, out var settlement);
-            var totals = totalsByUser[emp.Id];
-            sb.AppendLine(CsvRow(
-                CsvEscape(emp.FullName),
-                FormatMinutesAsHours(totals.WorkedMinutes),
-                FormatMinutesAsHours(totals.OvertimeMinutes),
-                FormatMinutesAsHours(totals.FlexBalanceMinutes - totals.OvertimeMinutes),
-                FormatMinutesAsHours(totals.FlexBalanceMinutes),
-                settlement?.PaidOutHours is { } paid ? FormatHours(paid) : "",
-                CsvEscape(settlement?.Outcome?.ToString() ?? ""),
-                CsvEscape(settlement?.Notes ?? "")));
-        }
-
-        return sb.ToString();
+        return PayrollCsv.Write(days, totals);
     }
 
-    private sealed record PayrollRow(
-        DateOnly Date,
-        string EmployeeName,
-        long WorkedMinutes,
-        long OvertimeMinutes,
-        string LeaveType,
-        decimal? LeaveDays,
-        string Wfh);
-
-    // Semicolon-separated: Excel with Belgian/Dutch regional settings splits on ';', not ','.
-    private const string CsvSeparator = ";";
-
-    private static string CsvRow(params string[] cells) => string.Join(CsvSeparator, cells);
-
-    private static long ToMinutes(decimal hours) => (long)Math.Round(hours * 60);
-
-    /// <summary>Minutes as decimal hours with two decimals and no trailing zeros: 8, 7.5, 7.67.</summary>
-    private static string FormatMinutesAsHours(long minutes) =>
-        FormatHours(Math.Round(minutes / 60m, 2, MidpointRounding.AwayFromZero));
-
-    /// <summary>Decimal hours with a dot and no trailing zeros: 8, 7.75, 0.5.</summary>
-    private static string FormatHours(decimal hours) =>
-        hours.ToString("0.##", CultureInfo.InvariantCulture);
-
-    private static string CsvEscape(string value)
+    private static IEnumerable<PayrollCsv.DayRow> BuildPayrollDays(PayrollData data, User employee, OvertimeResultDto balance)
     {
-        if (value.Length > 0 && (value[0] == '=' || value[0] == '+' || value[0] == '-' || value[0] == '@'))
-            value = "'" + value;
-        if (value.Contains(';') || value.Contains(',') || value.Contains('"') || value.Contains('\n'))
-            return $"\"{value.Replace("\"", "\"\"")}\"";
-        return value;
+        var perDayByDate = balance.PerDay.ToDictionary(d => d.Date);
+
+        for (var date = data.MonthStart; date <= data.LastDate; date = date.AddDays(1))
+        {
+            var baseTarget = data.BaseWeekdayTarget(employee.Id, date.DayOfWeek);
+            data.HolidayByDate.TryGetValue(date, out var holidayName);
+            var isHoliday = baseTarget > 0 && holidayName != null;
+            data.VacationsByUserDate.TryGetValue((employee.Id, date), out var vacation);
+            data.DaySummaries.TryGetValue((employee.Id, date), out var daySummary);
+            perDayByDate.TryGetValue(date, out var perDay);
+
+            var workedMinutes = ToMinutes(perDay?.WorkedHours ?? 0m);
+            var hasWorked = workedMinutes > 0 || daySummary?.Sessions.Any(s => s.Status == WorkSessionStatus.Closed) == true;
+
+            if (baseTarget == 0 && !hasWorked && vacation == null && !isHoliday)
+                continue;
+
+            // A scheduled working day that the balance gives no target, without leave or a
+            // holiday explaining it, lies before the employee's start or after they left:
+            // not a "Missing Log", so leave it out like any other day they weren't employed.
+            var outsideEmployment = baseTarget > 0 && !isHoliday && vacation == null && perDay?.TargetHours == 0;
+            if (outsideEmployment && !hasWorked)
+                continue;
+
+            string leaveType;
+            if (isHoliday)
+                leaveType = $"Holiday: {holidayName}";
+            else if (vacation != null)
+                leaveType = vacation.VacationTypeName;
+            else if (baseTarget > 0 && !hasWorked && daySummary?.HasOpenSession != true
+                     && perDay?.IsProvisional != true)
+                leaveType = "Missing Log";
+            else
+                leaveType = "";
+
+            yield return new PayrollCsv.DayRow(
+                date,
+                employee.FullName,
+                workedMinutes,
+                // Worked minus target, negative when short: the day's contribution to the flex
+                // balance (never negative for today, which isn't over yet, like the balance itself).
+                ToMinutes(perDay?.FlexDelta ?? 0m),
+                leaveType,
+                vacation?.Amount,
+                hasWorked ? daySummary?.WorkedFromHome == true : null);
+        }
     }
+
+    /// <summary>Totals over every day of the month, not only the rows written: skipped days (no
+    /// target, nothing worked) contribute 0, so this equals the sum of the rows.</summary>
+    private static PayrollCsv.TotalsRow BuildPayrollTotals(User employee, OvertimeResultDto balance, MonthlySettlement? settlement) =>
+        new(employee.FullName,
+            balance.PerDay.Sum(d => ToMinutes(d.WorkedHours)),
+            balance.PerDay.Sum(d => ToMinutes(d.FlexDelta)),
+            ToMinutes(balance.RunningBalanceHours),
+            settlement?.PaidOutHours,
+            settlement?.Outcome?.ToString(),
+            settlement?.Notes);
+
+    /// <summary>Exact minutes: the balance's per-day hours are rounded to 0.01h (under 30 s), so
+    /// rounding back to minutes recovers the exact value.</summary>
+    private static long ToMinutes(decimal hours) => (long)Math.Round(hours * 60);
 
     // ─── Workday targets (per-employee schedule) ──────────────────────────────
 

@@ -128,7 +128,7 @@ public class PublicHolidayService(AppDbContext db, HttpClient httpClient, ILogge
             ?? throw new ResourceNotFoundException("No country configured.");
 
         if (!DateOnly.TryParse(dto.Date, out var date))
-            throw new ArgumentException("Invalid date format. Use YYYY-MM-DD.");
+            throw new Exceptions.ValidationException("Invalid date format. Use YYYY-MM-DD.");
 
         var holiday = new PublicHoliday
         {
