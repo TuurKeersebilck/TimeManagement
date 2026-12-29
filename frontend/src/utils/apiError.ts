@@ -28,3 +28,9 @@ export function extractApiError(err: unknown, fallback = "Something went wrong")
 
   return fallback;
 }
+
+/** The body of an error the server gave its own `code` (such as BREAK_TOO_SHORT), or null for any other error. */
+export function getCodedError<T extends object>(err: unknown, code: string): T | null {
+  const data = (err as { response?: { data?: { code?: string } } } | null)?.response?.data;
+  return data?.code === code ? (data as unknown as T) : null;
+}

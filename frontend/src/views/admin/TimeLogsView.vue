@@ -53,6 +53,7 @@ import {
   DialogTitle,
   DialogDescription,
 } from "@/components/ui/dialog";
+import { startOfMonth, startOfWeek, toLocalDateStr } from "@/lib/dates";
 
 const descriptionDialog = ref<{ open: boolean; text: string; employee: string; date: string }>({
   open: false,
@@ -120,16 +121,8 @@ const paginatedLogs = computed(() => {
 
 // ─── Week helpers ─────────────────────────────────────────────────────────────
 
-function toLocalDateStr(d: Date): string {
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
-}
-
 function getWeekKey(dateStr: string): string {
-  const d = new Date(dateStr + "T00:00:00");
-  const day = d.getDay() || 7;
-  const monday = new Date(d);
-  monday.setDate(d.getDate() - day + 1);
-  return toLocalDateStr(monday);
+  return toLocalDateStr(startOfWeek(new Date(dateStr + "T00:00:00")));
 }
 
 function formatWeekLabel(mondayStr: string): string {
@@ -220,7 +213,7 @@ function setFilter(preset: "today" | "this-week" | "this-month" | "last-month") 
     dateFrom.value = getWeekKey(today);
     dateTo.value = today;
   } else if (preset === "this-month") {
-    dateFrom.value = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-01`;
+    dateFrom.value = toLocalDateStr(startOfMonth(now));
     dateTo.value = today;
   } else {
     const lastMonthStart = new Date(now.getFullYear(), now.getMonth() - 1, 1);
@@ -238,7 +231,7 @@ const activePreset = computed(() => {
   if (dateFrom.value === today && dateTo.value === today) return "today";
   if (dateFrom.value === getWeekKey(today) && dateTo.value === today) return "this-week";
   if (
-    dateFrom.value === `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-01` &&
+    dateFrom.value === toLocalDateStr(startOfMonth(now)) &&
     dateTo.value === today
   )
     return "this-month";

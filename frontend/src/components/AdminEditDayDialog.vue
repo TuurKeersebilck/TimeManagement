@@ -27,6 +27,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { AlertTriangleIcon, Loader2Icon, Trash2Icon } from "lucide-vue-next";
+import { toLocalDateStr } from "@/lib/dates";
 
 /**
  * Lets an admin set an employee's sessions for one day directly — edit, add or remove — instead
@@ -56,10 +57,7 @@ const settledMonths = ref(new Set<string>());
 const loading = ref(false);
 const saving = ref(false);
 
-const todayStr = () => {
-  const d = new Date();
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
-};
+const todayStr = () => toLocalDateStr(new Date());
 
 const isAdding = computed(() => props.date === null);
 const stillClockedIn = computed(() => dayLog.value?.hasOpenSession === true);

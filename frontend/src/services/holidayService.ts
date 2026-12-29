@@ -35,6 +35,16 @@ export type DayOfWeek =
   | "Friday"
   | "Saturday";
 
+export const WEEKDAYS: DayOfWeek[] = [
+  "Monday",
+  "Tuesday",
+  "Wednesday",
+  "Thursday",
+  "Friday",
+  "Saturday",
+  "Sunday",
+];
+
 export interface WorkdayTargetDto {
   dayOfWeek: DayOfWeek;
   hours: number;

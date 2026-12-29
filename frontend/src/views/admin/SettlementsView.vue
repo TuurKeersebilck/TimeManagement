@@ -10,7 +10,7 @@ import {
 import { workSessionService, type OvertimeResultDto } from "@/services/workSessionService";
 import { adminService, type TimeBankAdjustment } from "@/services/adminService";
 import { useAppToast } from "@/composables/useAppToast";
-import { extractApiError } from "@/utils/apiError";
+import { extractApiError, getCodedError } from "@/utils/apiError";
 import {
   Table,
   TableBody,
@@ -295,13 +295,9 @@ async function confirmSettlement() {
     selected.value = null;
     await load();
   } catch (err: unknown) {
-    const anyErr = err as Record<string, unknown>;
-    const data =
-      (anyErr?.response as Record<string, unknown>)?.data as Record<string, unknown> | undefined;
-    if (data?.code === "SETTLEMENT_BLOCKED") {
-      const blockers = (data.blockers as Array<{ description: string }>) ?? [];
-      const msgs = blockers.map((b) => b.description).join("; ");
-      toast.error(`Cannot confirm: ${msgs}`);
+    const blocked = getCodedError<{ blockers: { description: string }[] }>(err, "SETTLEMENT_BLOCKED");
+    if (blocked) {
+      toast.error(`Cannot confirm: ${blocked.blockers.map((b) => b.description).join("; ")}`);
     } else {
       toast.error(extractApiError(err, "Failed to confirm settlement"));
     }

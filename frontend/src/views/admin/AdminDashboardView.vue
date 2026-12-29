@@ -18,6 +18,7 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import { UsersIcon } from "lucide-vue-next";
+import { toLocalDateStr } from "@/lib/dates";
 
 const toast = useAppToast();
 const router = useRouter();
@@ -30,11 +31,8 @@ const loading = ref(false);
 
 // ─── Today helpers ────────────────────────────────────────────────────────────
 
-const localDateStr = (d: Date) =>
-  `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
-
 // Re-evaluated on every load so a dashboard left open past midnight moves on to the new day.
-const todayStr = ref(localDateStr(new Date()));
+const todayStr = ref(toLocalDateStr(new Date()));
 
 const todayLabel = computed(() =>
   new Date(`${todayStr.value}T00:00:00`).toLocaleDateString(undefined, {
@@ -168,7 +166,7 @@ const load = async ({ silent = false } = {}) => {
   if (!silent) loading.value = true;
   try {
     const today = new Date();
-    const day = localDateStr(today);
+    const day = toLocalDateStr(today);
     const [logs, emps, vacations] = await Promise.all([
       adminService.getAllTimeLogs({ dateFrom: day, dateTo: day }),
       // Admins don't track time, so they don't belong in the overview.
