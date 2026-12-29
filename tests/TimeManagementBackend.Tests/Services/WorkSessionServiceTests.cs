@@ -182,6 +182,29 @@ public class WorkSessionServiceTests(PostgresFixture fixture) : DatabaseTestBase
         Assert.NotNull((await NewService(clock).GetTodayAsync(user.Id)).OpenSession);
     }
 
+    [Fact]
+    public async Task Today_KeepsShowingTheDayOfARunningSessionAfterMidnight()
+    {
+        // In at 18:00 in Brussels, after an earlier session that day, and still working at 00:30.
+        var user = await ArrangeUserAsync();
+        var evening = new DateTimeOffset(2026, 3, 2, 17, 0, 0, TimeSpan.Zero);
+        Db.AddClosedSession(user.Id, new DateOnly(2026, 3, 2), TimeSpan.FromHours(8), TimeSpan.FromHours(10));
+        await Db.SaveChangesAsync();
+        await NewService(new FixedTimeProvider(evening)).ClockInAsync(user.Id, new ClockInDto { WorkedFromHome = true });
+        var night = NewService(new FixedTimeProvider(evening.AddHours(6.5)));
+
+        var status = await night.GetTodayAsync(user.Id);
+
+        Assert.Equal(new DateOnly(2026, 3, 2), status.OpenSession?.Date);
+        Assert.Single(status.ClosedSessions);
+        Assert.True(status.WorkDay?.WorkedFromHome);
+
+        await night.ClockOutAsync(user.Id, new ClockOutDto());
+        status = await night.GetTodayAsync(user.Id);
+        Assert.Null(status.OpenSession);
+        Assert.Empty(status.ClosedSessions); // from here on it's the new day
+    }
+
     // ── Clocking the same minutes twice ───────────────────────────────────────
 
     private static readonly DateTimeOffset Noon = new(2026, 3, 2, 12, 0, 0, TimeSpan.Zero);
@@ -215,6 +238,24 @@ public class WorkSessionServiceTests(PostgresFixture fixture) : DatabaseTestBase
             .ClockInAsync(user.Id, new ClockInDto { RecordedAt = Noon.AddMinutes(-4) });
 
         Assert.Equal(Noon.AddMinutes(-2), dto.ClockIn);
+    }
+
+    [Fact]
+    public async Task ClockInThatLiesAhead_DoesNotBlockTheNextAction()
+    {
+        // Out at "12:05" and straight back in, so the session starts at 12:05. Then at 12:02:
+        var user = await ArrangeUserAsync();
+        Db.AddClosedSession(user.Id, new DateOnly(2026, 3, 2), TimeSpan.FromHours(9), new TimeSpan(12, 5, 0));
+        await Db.SaveChangesAsync();
+        await NewService(new FixedTimeProvider(Noon)).ClockInAsync(user.Id, new ClockInDto());
+        var later = NewService(new FixedTimeProvider(Noon.AddMinutes(2)));
+
+        var started = await later.StartBreakAsync(user.Id, new StartBreakDto());
+        Assert.Equal(Noon.AddMinutes(5), started.BreakStart);
+
+        await later.UndoActionAsync(user.Id, ClockAction.BreakStart);
+        var closed = await later.ClockOutAsync(user.Id, new ClockOutDto());
+        Assert.Equal(closed.ClockIn, closed.ClockOut);
     }
 
     [Fact]

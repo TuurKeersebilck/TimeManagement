@@ -98,6 +98,7 @@ public class WorkSessionService(AppDbContext db, IMapper mapper, TimeProvider? c
             if (session.Breaks.Any(b => b.BreakEnd == null))
                 throw new ValidationException("You must end your break before clocking out.");
 
+            effectiveTime = NotBeforeUpcomingClockIn(effectiveTime, session, serverStamp);
             if (effectiveTime < session.ClockIn)
                 throw new ValidationException(
                     $"Clock-out time cannot be before clock-in at {session.ClockIn:HH:mm} UTC.");
@@ -137,6 +138,7 @@ public class WorkSessionService(AppDbContext db, IMapper mapper, TimeProvider? c
             if (session.Breaks.Any(b => b.BreakEnd == null))
                 throw new ValidationException("You are already on a break.");
 
+            effectiveTime = NotBeforeUpcomingClockIn(effectiveTime, session, serverStamp);
             if (effectiveTime < session.ClockIn)
                 throw new ValidationException(
                     $"Break cannot start before clock-in at {session.ClockIn:HH:mm} UTC.");
@@ -360,7 +362,12 @@ public class WorkSessionService(AppDbContext db, IMapper mapper, TimeProvider? c
 
     public async Task<TodayStatusDto> GetTodayAsync(string userId, CancellationToken ct = default)
     {
-        var today = TimeCalculationHelper.BusinessDate(_clock.GetUtcNow());
+        // Somebody who is still clocked in after midnight is still working on the day they started:
+        // without it the page would offer to clock in instead of out.
+        var today = await db.WorkSessions
+            .Where(s => s.UserId == userId && s.Status == WorkSessionStatus.Open)
+            .Select(s => (DateOnly?)s.Date)
+            .FirstOrDefaultAsync(ct) ?? TimeCalculationHelper.BusinessDate(_clock.GetUtcNow());
 
         var sessions = await db.WorkSessions
             .AsNoTracking()
@@ -554,6 +561,17 @@ public class WorkSessionService(AppDbContext db, IMapper mapper, TimeProvider? c
 
     private static DateTimeOffset TruncateToMinute(DateTimeOffset dt) =>
         new DateTimeOffset(dt.Year, dt.Month, dt.Day, dt.Hour, dt.Minute, 0, TimeSpan.Zero);
+
+    /// <summary>
+    /// A clock-in can lie a few minutes ahead: entered that way, or right after a clock-out that was.
+    /// Whatever is pressed in the meantime happens at that clock-in instead of being refused.
+    /// </summary>
+    private static DateTimeOffset NotBeforeUpcomingClockIn(
+        DateTimeOffset time, WorkSession session, DateTimeOffset serverStamp) =>
+        time < session.ClockIn && session.ClockIn > serverStamp
+            && session.ClockIn <= serverStamp.AddMinutes(AllowedDeltaMinutes)
+            ? session.ClockIn
+            : time;
 
     private static DateTimeOffset ResolveEffectiveTime(DateTimeOffset? clientTime, DateTimeOffset serverStamp)
     {
