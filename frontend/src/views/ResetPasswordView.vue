@@ -2,7 +2,7 @@
 import { ref, computed, onMounted } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import { authService } from "../services/authService";
-import { extractApiError } from "@/utils/apiError";
+import { useApiCall } from "@/composables/useApiCall";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Button } from "@/components/ui/button";
@@ -14,9 +14,7 @@ const router = useRouter();
 const token = ref("");
 const newPassword = ref("");
 const confirmPassword = ref("");
-const loading = ref(false);
 const done = ref(false);
-const error = ref("");
 const missingToken = ref(false);
 
 onMounted(() => {
@@ -64,19 +62,14 @@ const canSubmit = computed(() =>
 
 // ─── Submit ───────────────────────────────────────────────────────────────────
 
-const submit = async () => {
-  error.value = "";
-  loading.value = true;
-  try {
+const { execute: submit, loading, error } = useApiCall(
+  async () => {
     await authService.resetPassword(token.value, newPassword.value, confirmPassword.value);
     done.value = true;
     setTimeout(() => router.push("/login"), 3000);
-  } catch (err: unknown) {
-    error.value = extractApiError(err, "This reset link is invalid or has expired.");
-  } finally {
-    loading.value = false;
-  }
-};
+  },
+  { errorFallback: "This reset link is invalid or has expired." }
+);
 </script>
 
 <template>

@@ -2,7 +2,7 @@
 import { ref } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import { authService } from "../services/authService";
-import { extractApiError } from "@/utils/apiError";
+import { useApiCall } from "@/composables/useApiCall";
 import { safeRedirect } from "@/utils/safeRedirect";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -15,15 +15,10 @@ const route = useRoute();
 const email = ref<string>("");
 const password = ref<string>("");
 const rememberMe = ref<boolean>(false);
-const loading = ref<boolean>(false);
-const error = ref<string>("");
 const showPassword = ref(false);
 
-const handleLogin = async (): Promise<void> => {
-  error.value = "";
-  loading.value = true;
-
-  try {
+const { execute: handleLogin, loading, error } = useApiCall(
+  async () => {
     const response = await authService.login({
       email: email.value,
       password: password.value,
@@ -32,12 +27,9 @@ const handleLogin = async (): Promise<void> => {
 
     authService.setUserInfo(response.email, response.fullName, response.roles);
     router.push(safeRedirect(route.query.redirect) ?? (response.roles.includes("Admin") ? "/admin/dashboard" : "/"));
-  } catch (err) {
-    error.value = extractApiError(err, "Invalid email or password");
-  } finally {
-    loading.value = false;
-  }
-};
+  },
+  { errorFallback: "Invalid email or password" }
+);
 </script>
 
 <template>
