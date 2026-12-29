@@ -273,6 +273,28 @@ public class VacationServiceTests(PostgresFixture fixture) : DatabaseTestBase(fi
         Assert.Equal(1, await NewContext().VacationDays.CountAsync());
     }
 
+    [Fact]
+    public async Task DeleteDay_InASettledMonthIsForAdmins()
+    {
+        // The hours of that month were paid out with this day in them.
+        var (user, type) = await ArrangeAsync();
+        var created = await NewService().CreateVacationDayAsync(user.Id, new CreateVacationDayDto
+        {
+            VacationTypeId = type.Id, Date = Monday, Amount = 1.0m,
+        });
+        Db.AddSettlement(user.Id, Monday.Year, Monday.Month);
+        await Db.SaveChangesAsync();
+
+        var ex = await Assert.ThrowsAsync<ValidationException>(() =>
+            NewService().DeleteVacationDayAsync(user.Id, created.Id));
+
+        Assert.Contains("already been settled", ex.Message);
+        Assert.Equal(1, await NewContext().VacationDays.CountAsync());
+
+        await NewService().DeleteVacationDayAsync(user.Id, created.Id, asAdmin: true);
+        Assert.Empty(await NewContext().VacationDays.ToListAsync());
+    }
+
     // ── Booking a range ───────────────────────────────────────────────────────
 
     [Fact]

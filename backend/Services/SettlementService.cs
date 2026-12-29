@@ -4,6 +4,7 @@ using AutoMapper.QueryableExtensions;
 using Microsoft.EntityFrameworkCore;
 using TimeManagementBackend.Data;
 using TimeManagementBackend.Exceptions;
+using TimeManagementBackend.Helpers;
 using TimeManagementBackend.Models;
 using TimeManagementBackend.Models.DTOs;
 
@@ -199,6 +200,12 @@ public class SettlementService(
             throw new SettlementBlockedException(blockers);
 
         var (paidOut, carried) = ValidateAllocation(dto);
+
+        // The carry-over would change a month whose numbers are final (same rule as reopening).
+        var next = from.AddMonths(1);
+        if (carried != 0 && await SettlementLockHelper.IsMonthSettledAsync(db, settlement.UserId, next, ct))
+            throw new ValidationException(
+                $"The {next:yyyy-MM} settlement is already confirmed, so no hours can be carried over to it. Reopen that one first.");
 
         settlement.PaidOutHours = paidOut;
         settlement.CarriedForwardHours = carried;

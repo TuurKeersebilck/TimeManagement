@@ -232,6 +232,27 @@ public class SettlementServiceTests(PostgresFixture fixture) : DatabaseTestBase(
     }
 
     [Fact]
+    public async Task Confirm_RefusesACarryOverIntoAConfirmedMonth()
+    {
+        var settlement = await ArrangePendingSettlementAsync();
+        var admin = Db.AddUser("Adam Admin", UserRole.Admin);
+        Db.AddSettlement(settlement.UserId, 2026, 4, SettlementStatus.Settled);
+        await Db.SaveChangesAsync();
+
+        var ex = await Assert.ThrowsAsync<ValidationException>(() => NewService().ConfirmAsync(settlement.Id,
+            new ConfirmSettlementDto { PaidOutHours = 4m, CarryForwardHours = 2m }, admin.Id));
+
+        Assert.Contains("2026-04", ex.Message);
+        Assert.Equal(SettlementStatus.PendingReview, (await NewContext().MonthlySettlements.FindAsync(settlement.Id))!.Status);
+        Assert.Empty(await NewContext().TimeBankAdjustments.ToListAsync());
+
+        // Without a carry-over the next month doesn't change, so that's fine.
+        await NewService().ConfirmAsync(settlement.Id,
+            new ConfirmSettlementDto { PaidOutHours = 6m, CarryForwardHours = 0m }, admin.Id);
+        Assert.Equal(SettlementStatus.Settled, (await NewContext().MonthlySettlements.FindAsync(settlement.Id))!.Status);
+    }
+
+    [Fact]
     public async Task Confirm_WithNothingCarried_CreatesNoAdjustment()
     {
         var settlement = await ArrangePendingSettlementAsync();

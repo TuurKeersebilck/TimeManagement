@@ -682,8 +682,8 @@ const deleteDay = (day: VacationDay) => {
         vacationDays.value = vacationDays.value.filter((d) => d.id !== day.id);
         balances.value = await vacationService.getBalances(new Date().getFullYear(), actingEmployeeId.value);
         toast.success("Vacation day removed");
-      } catch {
-        toast.error("Failed to delete");
+      } catch (err) {
+        toast.error(extractApiError(err, "Failed to delete"));
       }
     },
   });
