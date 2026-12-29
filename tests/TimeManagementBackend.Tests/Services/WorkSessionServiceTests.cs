@@ -27,6 +27,13 @@ public class WorkSessionServiceTests(PostgresFixture fixture) : DatabaseTestBase
         return new DateTimeOffset(now.Year, now.Month, now.Day, now.Hour, now.Minute, 0, TimeSpan.Zero);
     }
 
+    /// <summary>
+    /// A moment around now, for a session dated today. Not a time of day: between midnight in
+    /// Brussels and midnight UTC, today at the current UTC time is still to come.
+    /// </summary>
+    private static TimeSpan HoursFromNow(double hours) =>
+        DateTimeOffset.UtcNow.AddHours(hours) - TestData.At(Today, TimeSpan.Zero);
+
     private async Task<User> ArrangeUserAsync()
     {
         var user = Db.AddUser();
@@ -277,7 +284,7 @@ public class WorkSessionServiceTests(PostgresFixture fixture) : DatabaseTestBase
     {
         var user = await ArrangeUserAsync();
         // An open session stamped an hour into the future makes "now" an invalid clock-out.
-        Db.AddOpenSession(user.Id, Today, DateTimeOffset.UtcNow.TimeOfDay.Add(TimeSpan.FromHours(1)));
+        Db.AddOpenSession(user.Id, Today, HoursFromNow(1));
         await Db.SaveChangesAsync();
 
         var ex = await Assert.ThrowsAsync<ValidationException>(() =>
@@ -397,9 +404,9 @@ public class WorkSessionServiceTests(PostgresFixture fixture) : DatabaseTestBase
         // The minimum is per day: after a full lunch in a closed session, a later break can end at once.
         var user = await ArrangeUserAsync();
         Db.AddConfiguration(minimumBreakMinutes: 30);
-        var earlier = Db.AddClosedSession(user.Id, Today, TimeSpan.Zero, TimeSpan.FromMinutes(1));
+        var earlier = Db.AddClosedSession(user.Id, Today, HoursFromNow(-6), HoursFromNow(-5));
         earlier.Breaks.Add(EndedBreak(NowToMinute().AddHours(-3), 30));
-        Db.AddOpenSession(user.Id, Today, TimeSpan.Zero);
+        Db.AddOpenSession(user.Id, Today, HoursFromNow(-4));
         await Db.SaveChangesAsync();
         await NewService().StartBreakAsync(user.Id, new StartBreakDto());
 
@@ -413,7 +420,7 @@ public class WorkSessionServiceTests(PostgresFixture fixture) : DatabaseTestBase
     {
         var user = await ArrangeUserAsync();
         Db.AddConfiguration(minimumBreakMinutes: 30);
-        var session = Db.AddOpenSession(user.Id, Today, TimeSpan.Zero);
+        var session = Db.AddOpenSession(user.Id, Today, HoursFromNow(-4));
         session.Breaks.Add(EndedBreak(NowToMinute().AddMinutes(-40), 20));
         await Db.SaveChangesAsync();
         await NewService().StartBreakAsync(user.Id, new StartBreakDto());
@@ -429,12 +436,12 @@ public class WorkSessionServiceTests(PostgresFixture fixture) : DatabaseTestBase
     {
         var user = await ArrangeUserAsync();
         Db.AddConfiguration(minimumBreakMinutes: 30);
-        var invalidated = Db.AddClosedSession(user.Id, Today, TimeSpan.Zero, TimeSpan.FromMinutes(1));
+        var invalidated = Db.AddClosedSession(user.Id, Today, HoursFromNow(-6), HoursFromNow(-5));
         invalidated.Status = WorkSessionStatus.Invalidated;
         invalidated.Breaks.Add(EndedBreak(NowToMinute().AddHours(-3), 30));
         var yesterday = Db.AddClosedSession(user.Id, Today.AddDays(-1), TimeSpan.FromHours(8), TimeSpan.FromHours(17));
         yesterday.Breaks.Add(EndedBreak(NowToMinute().AddDays(-1), 30));
-        Db.AddOpenSession(user.Id, Today, TimeSpan.Zero);
+        Db.AddOpenSession(user.Id, Today, HoursFromNow(-4));
         await Db.SaveChangesAsync();
         await NewService().StartBreakAsync(user.Id, new StartBreakDto());
 
@@ -450,7 +457,7 @@ public class WorkSessionServiceTests(PostgresFixture fixture) : DatabaseTestBase
         // BreakStart keeps seconds while end stamps are truncated to the minute, so a break
         // ended in its own starting minute would otherwise compute as negative time.
         var user = await ArrangeUserAsync();
-        var session = Db.AddOpenSession(user.Id, Today, DateTimeOffset.UtcNow.TimeOfDay.Subtract(TimeSpan.FromHours(1)));
+        var session = Db.AddOpenSession(user.Id, Today, HoursFromNow(-1));
         await Db.SaveChangesAsync();
 
         var breakStart = NowToMinute().AddSeconds(30);
@@ -658,7 +665,7 @@ public class WorkSessionServiceTests(PostgresFixture fixture) : DatabaseTestBase
     public async Task GetTodayLive_ReportsElapsedTimeNetOfBreaks()
     {
         var user = await ArrangeUserAsync();
-        var session = Db.AddOpenSession(user.Id, Today, DateTimeOffset.UtcNow.TimeOfDay.Subtract(TimeSpan.FromHours(2)));
+        var session = Db.AddOpenSession(user.Id, Today, HoursFromNow(-2));
         await Db.SaveChangesAsync();
         Db.BreakRecords.Add(new BreakRecord
         {
@@ -681,7 +688,7 @@ public class WorkSessionServiceTests(PostgresFixture fixture) : DatabaseTestBase
     public async Task GetTodayLive_ExcludesAnOngoingBreakFromElapsedTime()
     {
         var user = await ArrangeUserAsync();
-        var session = Db.AddOpenSession(user.Id, Today, DateTimeOffset.UtcNow.TimeOfDay.Subtract(TimeSpan.FromHours(2)));
+        var session = Db.AddOpenSession(user.Id, Today, HoursFromNow(-2));
         await Db.SaveChangesAsync();
         Db.BreakRecords.Add(new BreakRecord
         {
