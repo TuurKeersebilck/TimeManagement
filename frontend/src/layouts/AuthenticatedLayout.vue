@@ -6,11 +6,13 @@ import AppLogo from "@/components/AppLogo.vue";
 import NotificationBell from "@/components/NotificationBell.vue";
 import { authService } from "../services/authService";
 import { useAuth } from "../composables/useAuth";
+import { useAppToast } from "../composables/useAppToast";
 import { useSidebar } from "../composables/useSidebar";
 import { useNotifications } from "../composables/useNotifications";
 import { MenuIcon } from "lucide-vue-next";
 
 const route = useRoute();
+const toast = useAppToast();
 const router = useRouter();
 const { sidebarOpen, toggle: toggleSidebar } = useSidebar();
 const { clearUser } = useAuth();
@@ -26,9 +28,14 @@ watch(
 );
 
 const handleLogout = async (): Promise<void> => {
+  try {
+    await authService.logout();
+  } catch {
+    toast.error("You're still signed in: the server couldn't be reached. Try again in a moment.");
+    return;
+  }
   resetNotifications();
   clearUser();
-  await authService.logout();
   router.push("/login");
 };
 </script>

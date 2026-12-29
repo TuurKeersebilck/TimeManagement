@@ -131,4 +131,27 @@ public class JwtServiceTests
                     Encoding.UTF8.GetBytes("a-completely-different-key-of-32-chars!")),
             }, out _));
     }
+
+    [Fact]
+    public void Token_StopsBeingCurrentWhenTheAccountsStampChanges()
+    {
+        // Identity renews the stamp with a new password; the app does it for a new email and on disabling.
+        var user = new User { Id = "user-456", Email = "bram@example.test", SecurityStamp = "before" };
+        var raw = new JwtService(Config).GenerateToken(user);
+        var principal = new ClaimsPrincipal(new ClaimsIdentity(Read(raw).Claims));
+
+        Assert.True(JwtService.IsCurrent(principal, user));
+
+        user.SecurityStamp = "after";
+        Assert.False(JwtService.IsCurrent(principal, user));
+    }
+
+    [Fact]
+    public void Token_WithoutAStampIsNotCurrent()
+    {
+        // Tokens from before this check existed, and accounts that never got a stamp.
+        var principal = new ClaimsPrincipal(new ClaimsIdentity([new Claim(ClaimTypes.NameIdentifier, "user-456")]));
+
+        Assert.False(JwtService.IsCurrent(principal, new User { SecurityStamp = null }));
+    }
 }

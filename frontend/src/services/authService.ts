@@ -9,6 +9,8 @@ export interface LoginCredentials {
 export interface UpdateProfilePayload {
   fullName: string;
   email: string;
+  /** Only needed when the email address changes. */
+  currentPassword?: string;
 }
 
 export interface ChangePasswordPayload {
@@ -63,8 +65,10 @@ export const authService = {
   async logout(): Promise<void> {
     try {
       await apiClient.post("/auth/logout");
-    } catch {
-      // Ignore errors — session is cleared regardless
+    } catch (err) {
+      // 401 means the session was over already. Anything else leaves the session cookie in place,
+      // which only the server can remove: saying "logged out" would leave the next person logged in.
+      if ((err as { response?: { status?: number } }).response?.status !== 401) throw err;
     }
     this.clearSession();
   },

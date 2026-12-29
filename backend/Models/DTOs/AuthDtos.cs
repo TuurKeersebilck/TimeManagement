@@ -41,6 +41,9 @@ public class UpdateProfileDto
     [Required(ErrorMessage = "Email is required")]
     [EmailAddress(ErrorMessage = "Invalid email address")]
     public string Email { get; set; } = string.Empty;
+
+    /// <summary>Only needed when the email address changes.</summary>
+    public string? CurrentPassword { get; set; }
 }
 
 public class ChangePasswordDto

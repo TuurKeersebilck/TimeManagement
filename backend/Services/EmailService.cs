@@ -388,6 +388,32 @@ public class EmailService(SmtpConfig config, ILogger<EmailService> logger) : IEm
         await SendMessageAsync(message, $"calendar-token-expiring to {toEmail}");
     }
 
+    public async Task SendEmailChangedAsync(string oldEmail, string toName, string newEmail)
+    {
+        var message = new MimeMessage();
+        message.From.Add(new MailboxAddress("Logr", config.From));
+        message.To.Add(new MailboxAddress(toName, oldEmail));
+        message.Subject = "Your email address was changed";
+        message.Body = new TextPart("html")
+        {
+            Text = $"""
+                <div style="font-family:sans-serif;max-width:480px;margin:0 auto">
+                  <h2 style="color:#1e293b">Your email address was changed</h2>
+                  <p style="color:#475569">Hi {System.Net.WebUtility.HtmlEncode(toName)},</p>
+                  <p style="color:#475569">
+                    Your Logr account now uses <strong>{System.Net.WebUtility.HtmlEncode(newEmail)}</strong> to log in.
+                    This address won't receive emails from Logr any more.
+                  </p>
+                  <p style="color:#475569">
+                    If this wasn't you, contact your administrator right away.
+                  </p>
+                </div>
+                """
+        };
+
+        await SendMessageAsync(message, "email address changed");
+    }
+
     private async Task SendMessageAsync(MimeMessage message, string context)
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(TimeoutSeconds));

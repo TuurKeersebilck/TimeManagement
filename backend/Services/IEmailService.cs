@@ -52,5 +52,8 @@ public interface IEmailService
 
     Task SendInviteEmailAsync(string toEmail, string inviteLink);
 
+    /// <summary>Goes to the old address, so the owner notices a change they didn't make.</summary>
+    Task SendEmailChangedAsync(string oldEmail, string toName, string newEmail);
+
     Task SendCalendarTokenExpiringEmailAsync(string toEmail, string toName, DateTimeOffset expiresAt);
 }

@@ -182,6 +182,17 @@ public class CalendarServiceTests(PostgresFixture fixture) : DatabaseTestBase(fi
     }
 
     [Fact]
+    public async Task Feed_StopsForADisabledAccount()
+    {
+        var user = Db.AddUser();
+        await Db.SaveChangesAsync();
+        var (rawToken, _) = await NewService().RegenerateTokenAsync(user.Id);
+        await NewContext().Users.ExecuteUpdateAsync(s => s.SetProperty(u => u.IsDisabled, true));
+
+        Assert.Null(await NewService().GetIcsContentAsync(rawToken));
+    }
+
+    [Fact]
     public async Task Feed_RejectsAnUnknownUserOnRegenerate()
         => await Assert.ThrowsAsync<InvalidOperationException>(() =>
             NewService().RegenerateTokenAsync(Guid.NewGuid().ToString()));
