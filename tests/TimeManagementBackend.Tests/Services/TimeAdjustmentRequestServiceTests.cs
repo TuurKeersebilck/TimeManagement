@@ -290,14 +290,15 @@ public class TimeAdjustmentRequestServiceTests(PostgresFixture fixture) : Databa
     public async Task Snapshot_RejectsTimesInTheFuture()
     {
         var user = await ArrangeUserAsync();
-        var future = DateTimeOffset.UtcNow.AddHours(2);
+        // Started two hours ago, so its date is never still to come, also around midnight.
+        var start = DateTimeOffset.UtcNow.AddHours(-2);
 
         var ex = await Assert.ThrowsAsync<ValidationException>(() =>
             NewService().CreateRequestAsync(user.Id, new CreateAdjustmentRequestDto
             {
-                Date = DateOnly.FromDateTime(DateTime.UtcNow),
+                Date = DateOnly.FromDateTime(start.UtcDateTime),
                 Reason = "r",
-                DesiredDaySnapshot = Snapshot(Session(future.AddHours(-1), future)),
+                DesiredDaySnapshot = Snapshot(Session(start, start.AddHours(4))),
             }, BaseUrl));
 
         Assert.Contains("cannot be in the future", ex.Message);
