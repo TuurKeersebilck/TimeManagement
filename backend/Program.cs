@@ -1,10 +1,12 @@
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.AspNetCore.DataProtection;
+using Microsoft.AspNetCore.HttpOverrides;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.IdentityModel.Tokens;
 using Serilog;
+using Serilog.Events;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
@@ -29,6 +31,8 @@ try
     var builder = WebApplication.CreateBuilder(args);
 
     builder.Host.UseSerilog((ctx, lc) => lc
+        // No line per request: some links carry a token in their address (calendar feed, invites).
+        .MinimumLevel.Override("Microsoft.AspNetCore", LogEventLevel.Warning)
         .ReadFrom.Configuration(ctx.Configuration)
         .WriteTo.Console(outputTemplate: "[{Timestamp:HH:mm:ss} {Level:u3}] {Message:lj}{NewLine}{Exception}"));
 
@@ -72,6 +76,17 @@ try
     builder.Services.AddDataProtection()
         .PersistKeysToDbContext<AppDbContext>()
         .SetApplicationName("Logr");
+
+    // The visitor's address, for the rate limits. Read from right to left and only through private
+    // networks (nginx, the server's own proxy), so the first public address counts. Whatever a visitor
+    // puts in the header themselves is further to the left and never reached.
+    builder.Services.Configure<ForwardedHeadersOptions>(options =>
+    {
+        options.ForwardedHeaders = ForwardedHeaders.XForwardedFor;
+        options.ForwardLimit = null;
+        foreach (var network in new[] { "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "fc00::/7" })
+            options.KnownIPNetworks.Add(System.Net.IPNetwork.Parse(network));
+    });
 
     // Configure Rate Limiting
     ConfigureRateLimiting(builder);
@@ -124,6 +139,9 @@ try
         var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
         db.Database.Migrate();
     }
+
+    // First, so everything after it sees the visitor's address instead of the proxy's.
+    app.UseForwardedHeaders();
 
     // Use global exception handling middleware
     app.UseMiddleware<ExceptionHandlingMiddleware>();
