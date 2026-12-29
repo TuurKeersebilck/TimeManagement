@@ -9,6 +9,10 @@ on:
       - 'docker-compose.yml'
       - '.github/workflows/docker-publish.yml'
 
+# One at a time, or an older run that finishes last would become :latest.
+concurrency:
+  group: docker-publish
+
 env:
   REGISTRY: ghcr.io
 
