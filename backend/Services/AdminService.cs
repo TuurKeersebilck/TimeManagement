@@ -270,6 +270,10 @@ public class AdminService(
         var user = await _context.Users.FindAsync([userId], ct)
             ?? throw new ResourceNotFoundException($"User {userId} not found.");
         user.IsDisabled = true;
+        // Sessions from before stay ended when the account is enabled again.
+        user.SecurityStamp = Guid.NewGuid().ToString();
+        // A profile or password change that is being saved right now fails instead of undoing this.
+        user.ConcurrencyStamp = Guid.NewGuid().ToString();
         await _context.SaveChangesAsync(ct);
     }
 

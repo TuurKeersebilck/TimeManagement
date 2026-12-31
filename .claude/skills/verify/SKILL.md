@@ -20,7 +20,9 @@ description: How to run and drive this app locally to verify a change end-to-end
 
 No known dev passwords. Mint an admin JWT with the dev secret from `backend/.env`
 (HS256; claims must match `backend/Services/JwtService.cs`: full-URI `nameidentifier`,
-`name`, `sub`, `email`, `jti`, full-URI `role` = "Admin"; iss/aud from JWT_ISSUER/JWT_AUDIENCE).
+`name`, `sub`, `email`, `jti`, full-URI `role` = "Admin", `stamp` = uppercase hex SHA-256 of the
+user's `SecurityStamp`; iss/aud from JWT_ISSUER/JWT_AUDIENCE). With the token in the cookie, requests
+other than GET also need an `X-Requested-With` header.
 A ready-made minting script pattern: build header/payload/signature with node:crypto base64url.
 Look up user ids in `AspNetUsers` (Role 1 = Admin, 0 = Employee).
 

@@ -42,7 +42,7 @@ public class CalendarService(AppDbContext db) : ICalendarService
 
         var user = await db.Users
             .AsNoTracking()
-            .FirstOrDefaultAsync(u => u.CalendarTokenHash == inputHash, ct);
+            .FirstOrDefaultAsync(u => u.CalendarTokenHash == inputHash && !u.IsDisabled, ct);
 
         if (user == null)
             return null;
