@@ -243,8 +243,7 @@ public class WorkSessionService(AppDbContext db, IMapper mapper) : IWorkSessionS
     /// Reverts the employee's most recent clock action if it is <paramref name="action"/> and was
     /// taken in the current or previous minute (server stamps are minute-truncated, so the window
     /// is 1–2 minutes). Meant for fat-fingered taps; older mistakes go through adjustment requests.
-    /// A started break is deleted rather than ended, so a few-second "break" can't count as the
-    /// day's logged break and skip the automatic minimum-break deduction.
+    /// A started break is deleted rather than ended, so no few-second "break" is left on the day.
     /// </summary>
     public async Task UndoActionAsync(string userId, ClockAction action, CancellationToken ct = default)
     {
@@ -445,8 +444,8 @@ public class WorkSessionService(AppDbContext db, IMapper mapper) : IWorkSessionS
             .GroupBy(s => s.Date)
             .Select(g =>
             {
-                // Same per-day rule as the overtime balance and payroll (minimum break deducted
-                // when none was logged), so the day rows and week/month totals match them.
+                // Same per-day rule as the overtime balance and payroll (breaks topped up to the
+                // daily minimum), so the day rows and week/month totals match them.
                 var (workedMinutes, _) = TimeCalculationHelper.CalculateDayWorkedMinutes(g, minimumBreakMinutes);
                 var totalHours = workedMinutes / 60.0;
 

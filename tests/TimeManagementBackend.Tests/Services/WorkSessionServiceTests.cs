@@ -441,8 +441,7 @@ public class WorkSessionServiceTests(PostgresFixture fixture) : DatabaseTestBase
     [Fact]
     public async Task Undo_BreakStart_DeletesTheBreakInsteadOfEndingIt()
     {
-        // An ended seconds-long break would count as the day's logged break and skip the
-        // automatic minimum-break deduction.
+        // Undone means it never happened: no seconds-long break may stay behind on the day.
         var user = await ArrangeUserAsync();
         await NewService().ClockInAsync(user.Id, new ClockInDto());
         await NewService().StartBreakAsync(user.Id, new StartBreakDto());

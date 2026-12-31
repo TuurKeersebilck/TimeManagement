@@ -119,10 +119,10 @@ public class OvertimeCalculationServiceTests(PostgresFixture fixture) : Database
     }
 
     [Fact]
-    public async Task ABreakThatWasLogged_SuppressesTheAutomaticDeduction()
+    public async Task ABreakShorterThanTheMinimum_IsToppedUp()
     {
-        // Even a 5 minute logged break counts as "a break was recorded", so the full
-        // 30 minute minimum must not be deducted on top of it.
+        // Only an adjustment or admin edit can save one this short. It must not count for more
+        // hours than a day without any break (#381).
         var user = await ArrangeMondayOnlyScheduleAsync(minimumBreakMinutes: 30);
         Db.AddClosedSession(user.Id, Monday, TimeSpan.FromHours(9), TimeSpan.FromHours(17),
             aBreak: (new TimeSpan(12, 0, 0), new TimeSpan(12, 5, 0)));
@@ -130,8 +130,8 @@ public class OvertimeCalculationServiceTests(PostgresFixture fixture) : Database
 
         var day = Day(await NewService().CalculateAsync(user.Id, 2026, 3), Monday);
 
-        Assert.Equal(7.92m, day.WorkedHours); // 8h - 5min
-        Assert.Null(day.BreakAutoDeductedMinutes);
+        Assert.Equal(7.5m, day.WorkedHours); // 8h - 30min
+        Assert.Equal(25, day.BreakAutoDeductedMinutes);
     }
 
     [Fact]

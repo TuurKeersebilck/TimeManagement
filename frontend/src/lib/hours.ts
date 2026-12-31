@@ -47,3 +47,8 @@ export function formatSignedDuration(hours: number): string {
   const sign = h + m === 0 ? "" : hours < 0 ? "-" : "+";
   return `${sign}${h}h${m.toString().padStart(2, "0")}m`;
 }
+
+/** Why a day counts fewer hours than its clock times: the part of the minimum break that wasn't logged. */
+export function breakDeductionLabel(minutes: number): string {
+  return `${minutes} min deducted automatically to reach the daily minimum break`;
+}

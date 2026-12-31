@@ -19,7 +19,7 @@ import { holidayService, type PublicHoliday, type DayOfWeek } from "@/services/h
 import { useClockEventsStore } from "@/composables/useClockEventsStore";
 import { useAppToast } from "@/composables/useAppToast";
 import { extractApiError } from "@/utils/apiError";
-import { formatDuration, formatSignedDuration } from "@/lib/hours";
+import { breakDeductionLabel, formatDuration, formatSignedDuration } from "@/lib/hours";
 import DaySessionsEditor from "@/components/DaySessionsEditor.vue";
 import {
   emptySession,
@@ -1350,7 +1350,7 @@ onUnmounted(() => {
                         <CoffeeIcon
                           v-if="breakAutoDeductedMinutesForDay(row.data)"
                           class="size-3.5 text-amber-500 shrink-0"
-                          :title="`No break logged — ${breakAutoDeductedMinutesForDay(row.data)} min minimum break auto-deducted`"
+                          :title="breakDeductionLabel(breakAutoDeductedMinutesForDay(row.data)!)"
                         />
                       </template>
                       <span v-else class="text-slate-400 text-xs">—</span>

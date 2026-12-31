@@ -7,7 +7,7 @@ public class AdminDaySummaryDto
     public string EmployeeEmail { get; set; } = string.Empty;
     public DateOnly Date { get; set; }
     public double TotalHours { get; set; }
-    /// <summary>Minimum break deducted from <see cref="TotalHours"/> because no break was logged; null if none.</summary>
+    /// <summary>Minutes deducted from <see cref="TotalHours"/> because the logged breaks were below the daily minimum; null if none.</summary>
     public int? BreakAutoDeductedMinutes { get; set; }
     public string? Description { get; set; }
     public bool WorkedFromHome { get; set; }
