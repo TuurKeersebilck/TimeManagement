@@ -129,7 +129,7 @@ public class OvertimeCalculationService(AppDbContext db, TimeProvider? clock = n
                     continue;
                 }
 
-                // Deducts the minimum break when none was logged, so unrecorded breaks don't
+                // Deducts what is missing of the minimum break, so unrecorded breaks don't
                 // inflate the flex balance.
                 (dayWorkedMinutes, breakAutoDeductedMinutes) =
                     TimeCalculationHelper.CalculateDayWorkedMinutes(daySessions, minimumBreakMinutes);

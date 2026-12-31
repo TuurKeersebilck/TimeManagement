@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { ref, computed, watch, onMounted } from "vue";
-import { formatHours, formatSignedHours } from "@/lib/hours";
+import { breakDeductionLabel, formatHours, formatSignedHours } from "@/lib/hours";
 import { useRoute } from "vue-router";
 import {
   adminService,
@@ -84,7 +84,7 @@ function hoursTitle(log: AdminTimeLog): string | undefined {
   const parts: string[] = [];
   if (log.hasOpenSession) parts.push("Still clocked in, running total");
   if (log.breakAutoDeductedMinutes)
-    parts.push(`No break logged: ${log.breakAutoDeductedMinutes} min minimum break auto-deducted`);
+    parts.push(breakDeductionLabel(log.breakAutoDeductedMinutes));
   return parts.length ? parts.join(". ") : undefined;
 }
 

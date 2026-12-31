@@ -19,7 +19,7 @@ public class PerDayOvertimeDto
     /// </summary>
     public bool IsProvisional { get; set; }
 
-    /// <summary>Minutes auto-deducted from WorkedHours because no break was logged this day. Null = no deduction applied.</summary>
+    /// <summary>Minutes auto-deducted from WorkedHours because the logged breaks were below the daily minimum. Null = no deduction applied.</summary>
     public int? BreakAutoDeductedMinutes { get; set; }
 }
 
