@@ -4,7 +4,7 @@ import { useRouter, useRoute } from "vue-router";
 import { inviteService } from "../services/inviteService";
 import { authService } from "../services/authService";
 import { useAuth } from "../composables/useAuth";
-import { extractApiError } from "@/utils/apiError";
+import { useApiCall } from "@/composables/useApiCall";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Button } from "@/components/ui/button";
@@ -22,8 +22,6 @@ const tokenError = ref<string>("");
 const fullName = ref<string>("");
 const password = ref<string>("");
 const confirmPassword = ref<string>("");
-const loading = ref<boolean>(false);
-const error = ref<string>("");
 const showPassword = ref(false);
 const showConfirmPassword = ref(false);
 
@@ -56,6 +54,22 @@ onMounted(async () => {
   }
 });
 
+const { execute: acceptInvite, loading, error } = useApiCall(
+  async () => {
+    const response = await inviteService.acceptInvite({
+      token: token.value,
+      fullName: fullName.value,
+      password: password.value,
+      confirmPassword: confirmPassword.value,
+    }) as { email: string; fullName: string; roles: string[] };
+
+    authService.setUserInfo(response.email, response.fullName, response.roles);
+    await fetchUser(true);
+    router.push("/");
+  },
+  { errorFallback: "Failed to create account. Please try again." }
+);
+
 const handleAccept = async (): Promise<void> => {
   error.value = "";
   if (!passwordsMatch.value) {
@@ -67,23 +81,7 @@ const handleAccept = async (): Promise<void> => {
     return;
   }
 
-  loading.value = true;
-  try {
-    const response = await inviteService.acceptInvite({
-      token: token.value,
-      fullName: fullName.value,
-      password: password.value,
-      confirmPassword: confirmPassword.value,
-    }) as { email: string; fullName: string; roles: string[] };
-
-    authService.setUserInfo(response.email, response.fullName, response.roles);
-    await fetchUser(true);
-    router.push("/");
-  } catch (err) {
-    error.value = extractApiError(err, "Failed to create account. Please try again.");
-  } finally {
-    loading.value = false;
-  }
+  await acceptInvite();
 };
 </script>
 

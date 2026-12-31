@@ -5,6 +5,7 @@ import { useRouter } from "vue-router";
 import { adminService, type Employee } from "../../services/adminService";
 import { inviteService, type Invite } from "../../services/inviteService";
 import { useAppToast } from "@/composables/useAppToast";
+import { useApiCall } from "@/composables/useApiCall";
 import { useConfirmDialog } from "@/composables/useConfirmDialog";
 import { extractApiError } from "@/utils/apiError";
 import {
@@ -33,14 +34,11 @@ const toast = useAppToast();
 const router = useRouter();
 const { confirm } = useConfirmDialog();
 const employees = ref<Employee[]>([]);
-const loading = ref(false);
 
 const pendingInvites = ref<Invite[]>([]);
-const invitesLoading = ref(false);
 
 const showInviteForm = ref(false);
 const inviteEmail = ref("");
-const inviteLoading = ref(false);
 
 const activeEmployees = computed(() => employees.value.filter((e) => !e.isDisabled));
 const disabledEmployees = computed(() => employees.value.filter((e) => e.isDisabled));
@@ -55,37 +53,29 @@ function formatExpiresAt(isoString: string): string {
   return d.toLocaleDateString(undefined, { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
 }
 
-onMounted(async () => {
-  loading.value = true;
-  invitesLoading.value = true;
-  try {
+const { execute: load, loading } = useApiCall(
+  async () => {
     [employees.value, pendingInvites.value] = await Promise.all([
       adminService.getEmployees(),
       inviteService.getPendingInvites(),
     ]);
-  } catch {
-    toast.error("Failed to load employees");
-  } finally {
-    loading.value = false;
-    invitesLoading.value = false;
-  }
-});
+  },
+  { errorToast: true, errorFallback: "Failed to load employees" }
+);
 
-async function sendInvite() {
-  if (!inviteEmail.value.trim()) return;
-  inviteLoading.value = true;
-  try {
+onMounted(load);
+
+const { execute: sendInvite, loading: inviteLoading } = useApiCall(
+  async () => {
+    if (!inviteEmail.value.trim()) return;
     const invite = await inviteService.createInvite(inviteEmail.value.trim());
     pendingInvites.value.unshift(invite);
     inviteEmail.value = "";
     showInviteForm.value = false;
     toast.success("Invitation sent");
-  } catch (err) {
-    toast.error(extractApiError(err, "Failed to send invite"));
-  } finally {
-    inviteLoading.value = false;
-  }
-}
+  },
+  { errorToast: true, errorFallback: "Failed to send invite" }
+);
 
 async function cancelInvite(invite: Invite) {
   try {
@@ -340,14 +330,14 @@ function deleteEmployee(emp: Employee) {
       </div>
 
       <!-- Pending invitations section -->
-      <div v-if="invitesLoading || pendingInvites.length > 0">
+      <div v-if="loading || pendingInvites.length > 0">
         <div class="mb-4">
           <h2 class="text-base font-semibold text-slate-900 dark:text-slate-100">Pending invitations</h2>
           <p class="text-sm text-slate-500 dark:text-slate-400 mt-0.5">Invites expire 48 hours after being sent</p>
         </div>
 
         <div class="card overflow-hidden">
-          <div v-if="invitesLoading" class="divide-y divide-slate-100 dark:divide-slate-800">
+          <div v-if="loading" class="divide-y divide-slate-100 dark:divide-slate-800">
             <div v-for="i in 2" :key="i" class="flex items-center gap-4 px-4 py-3.5">
               <div class="h-3 bg-slate-200 dark:bg-slate-700 rounded w-48 animate-pulse" />
               <div class="h-3 bg-slate-200 dark:bg-slate-700 rounded w-32 animate-pulse" />
