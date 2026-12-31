@@ -18,6 +18,8 @@ public sealed class PostgresFixture : IAsyncLifetime
         .WithDatabase("postgres")
         .WithUsername("postgres")
         .WithPassword("postgres")
+        // In memory: a run makes hundreds of databases, which on disk is most of the time it takes.
+        .WithTmpfsMount("/var/lib/postgresql/data")
         .Build();
 
     private string _maintenanceConnectionString = string.Empty;
@@ -52,14 +54,22 @@ public sealed class PostgresFixture : IAsyncLifetime
         return ConnectionStringFor(name);
     }
 
+    /// <summary>
+    /// Removes a test's database and closes the connections it kept, so a long run can't creep up
+    /// on Postgres's max_connections or fill the memory. Within a test connections are reused, like
+    /// in the app.
+    /// </summary>
+    public async Task DropDatabaseAsync(string connectionString)
+    {
+        await using (var connection = new NpgsqlConnection(connectionString))
+            NpgsqlConnection.ClearPool(connection);
+        // FORCE: a query that a test gave up on can still hold a connection.
+        var name = new NpgsqlConnectionStringBuilder(connectionString).Database;
+        await ExecuteMaintenanceAsync($"""DROP DATABASE "{name}" WITH (FORCE);""");
+    }
+
     private string ConnectionStringFor(string database) =>
-        new NpgsqlConnectionStringBuilder(_maintenanceConnectionString)
-        {
-            Database = database,
-            // Without pooling a disposed DbContext closes its physical connection immediately,
-            // so a long run cannot creep up on Postgres's max_connections.
-            Pooling = false,
-        }.ConnectionString;
+        new NpgsqlConnectionStringBuilder(_maintenanceConnectionString) { Database = database }.ConnectionString;
 
     private async Task ExecuteMaintenanceAsync(string sql)
     {

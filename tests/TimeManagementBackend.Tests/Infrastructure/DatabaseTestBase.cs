@@ -70,5 +70,6 @@ public abstract class DatabaseTestBase(PostgresFixture fixture) : IAsyncLifetime
     {
         foreach (var context in _contexts) await context.DisposeAsync();
         foreach (var provider in _providers) await provider.DisposeAsync();
+        await fixture.DropDatabaseAsync(_connectionString);
     }
 }
