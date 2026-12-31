@@ -101,7 +101,7 @@ function toggle(section: string) {
               <p class="text-xs font-semibold uppercase tracking-wider text-slate-400 dark:text-slate-500">Vacation interaction</p>
               <ul class="text-sm text-slate-600 dark:text-slate-400 space-y-1 list-disc list-inside">
                 <li><span class="font-medium text-slate-700 dark:text-slate-300">Full-day vacation</span> — clock-in is blocked for that day</li>
-                <li><span class="font-medium text-slate-700 dark:text-slate-300">Half-day vacation (0.5)</span> — only clock in and clock out are allowed; no break events</li>
+                <li><span class="font-medium text-slate-700 dark:text-slate-300">Half-day vacation (0.5)</span> — only clock in and clock out are allowed; no break events, and no minimum break is deducted</li>
               </ul>
             </div>
           </div>

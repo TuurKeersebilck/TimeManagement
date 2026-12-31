@@ -73,6 +73,15 @@ public class TimeCalculationHelperTests
         Assert.Equal(30, TimeCalculationHelper.ResolveMinimumBreakMinutes(null, config));
     }
 
+    [Theory]
+    [InlineData(0.0, 30)]
+    [InlineData(0.5, null)] // half a day of work needs no break
+    [InlineData(1.0, 30)]
+    public void MinimumBreakOnDay_IsNoneOnAHalfDayOfLeave(double leaveAmount, int? expected)
+    {
+        Assert.Equal(expected, TimeCalculationHelper.MinimumBreakOnDay(30, (decimal)leaveAmount));
+    }
+
     [Fact]
     public void ResolveMinimumBreakMinutes_IsNullWhenNeitherIsConfigured()
     {

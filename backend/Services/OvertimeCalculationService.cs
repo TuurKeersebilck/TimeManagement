@@ -131,8 +131,9 @@ public class OvertimeCalculationService(AppDbContext db, TimeProvider? clock = n
 
                 // Deducts what is missing of the minimum break, so unrecorded breaks don't
                 // inflate the flex balance.
-                (dayWorkedMinutes, breakAutoDeductedMinutes) =
-                    TimeCalculationHelper.CalculateDayWorkedMinutes(daySessions, minimumBreakMinutes);
+                (dayWorkedMinutes, breakAutoDeductedMinutes) = TimeCalculationHelper.CalculateDayWorkedMinutes(
+                    daySessions,
+                    TimeCalculationHelper.MinimumBreakOnDay(minimumBreakMinutes, vacationTotalByDate.GetValueOrDefault(date)));
             }
 
             var flexDeltaMinutes = dayWorkedMinutes - targetMinutes;

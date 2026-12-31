@@ -339,6 +339,25 @@ public class WorkSessionServiceTests(PostgresFixture fixture) : DatabaseTestBase
         Assert.Null((await NewContext().BreakRecords.SingleAsync()).BreakEnd); // still running
     }
 
+    [Fact]
+    public async Task EndBreak_HasNoMinimumOnceAHalfDayOfLeaveIsBooked()
+    {
+        // On a break, then the afternoon off is booked: nothing to wait for any more.
+        var user = await ArrangeUserAsync();
+        Db.AddConfiguration(minimumBreakMinutes: 30);
+        var type = Db.AddVacationType();
+        await Db.SaveChangesAsync();
+        await NewService().ClockInAsync(user.Id, new ClockInDto());
+        await NewService().StartBreakAsync(user.Id, new StartBreakDto());
+        var today = (await NewContext().WorkSessions.SingleAsync()).Date;
+        Db.AddVacationDay(user.Id, type, today, 0.5m);
+        await Db.SaveChangesAsync();
+
+        await NewService().EndBreakAsync(user.Id, new EndBreakDto());
+
+        Assert.NotNull((await NewContext().BreakRecords.SingleAsync()).BreakEnd);
+    }
+
     private static BreakRecord EndedBreak(DateTimeOffset start, int minutes) => new()
     {
         BreakStart = start,
@@ -683,6 +702,23 @@ public class WorkSessionServiceTests(PostgresFixture fixture) : DatabaseTestBase
         var summary = Assert.Single(await NewService().GetSummariesAsync(user.Id, date, date));
 
         Assert.Equal(8.0, summary.TotalWorkedHours, 3);
+    }
+
+    [Fact]
+    public async Task GetSummaries_DeductNoMinimumBreakOnAHalfDayOfLeave()
+    {
+        var user = await ArrangeUserAsync();
+        Db.AddConfiguration(minimumBreakMinutes: 30);
+        var type = Db.AddVacationType();
+        await Db.SaveChangesAsync();
+        var date = new DateOnly(2026, 3, 2);
+        Db.AddVacationDay(user.Id, type, date, 0.5m);
+        Db.AddClosedSession(user.Id, date, TimeSpan.FromHours(9), TimeSpan.FromHours(13));
+        await Db.SaveChangesAsync();
+
+        var summary = Assert.Single(await NewService().GetSummariesAsync(user.Id, date, date));
+
+        Assert.Equal(4.0, summary.TotalWorkedHours, 3);
     }
 
     [Fact]

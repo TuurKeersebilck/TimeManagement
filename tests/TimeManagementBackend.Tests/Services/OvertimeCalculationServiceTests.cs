@@ -135,6 +135,27 @@ public class OvertimeCalculationServiceTests(PostgresFixture fixture) : Database
     }
 
     [Fact]
+    public async Task AHalfDayOfLeave_HasNoMinimumBreak()
+    {
+        // Half a day of work needs no break, and the app refuses to log one on such a day.
+        var user = await ArrangeMondayOnlyScheduleAsync(minimumBreakMinutes: 30);
+        var type = Db.AddVacationType("Annual Leave");
+        await Db.SaveChangesAsync();
+        Db.AddVacationDay(user.Id, type, Monday, 0.5m);
+        Db.AddClosedSession(user.Id, Monday, TimeSpan.FromHours(9), TimeSpan.FromHours(13));
+        Db.AddClosedSession(user.Id, NextMonday, TimeSpan.FromHours(9), TimeSpan.FromHours(17));
+        await Db.SaveChangesAsync();
+
+        var result = await NewService().CalculateAsync(user.Id, 2026, 3);
+
+        var half = Day(result, Monday);
+        Assert.Equal(4m, half.WorkedHours);
+        Assert.Equal(0m, half.FlexDelta); // exactly the half target
+        Assert.Null(half.BreakAutoDeductedMinutes);
+        Assert.Equal(30, Day(result, NextMonday).BreakAutoDeductedMinutes); // a normal day keeps it
+    }
+
+    [Fact]
     public async Task NoMinimumConfigured_DeductsNothing()
     {
         var user = await ArrangeMondayOnlyScheduleAsync();

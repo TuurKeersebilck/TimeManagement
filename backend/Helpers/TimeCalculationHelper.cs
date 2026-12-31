@@ -34,6 +34,16 @@ public static class TimeCalculationHelper
     public static int? ResolveMinimumBreakMinutes(EmployeeTarget? employeeTarget, AppConfiguration? config) =>
         employeeTarget?.MinimumBreakMinutes ?? config?.MinimumBreakMinutes;
 
+    /// <summary>Whether a day with <paramref name="leaveAmount"/> days of leave in total is half a day off.</summary>
+    public static bool IsHalfDayOfLeave(decimal leaveAmount) => leaveAmount == 0.5m;
+
+    /// <summary>
+    /// The minimum break on a day with <paramref name="leaveAmount"/> days of leave in total. Someone
+    /// who works half a day needs no break, and can't log one either, so nothing may be deducted.
+    /// </summary>
+    public static int? MinimumBreakOnDay(int? minimumBreakMinutes, decimal leaveAmount) =>
+        IsHalfDayOfLeave(leaveAmount) ? null : minimumBreakMinutes;
+
     /// <summary>
     /// Worked minutes for one employee's day: each closed session's clock time minus its completed
     /// breaks. The minimum break is a daily total: when the day's completed breaks (in closed
