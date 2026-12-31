@@ -1,3 +1,4 @@
+using System.Security.Claims;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Identity;
@@ -47,6 +48,10 @@ public class AdminController(
     [HttpPut("employees/{userId}/disable")]
     public async Task<IActionResult> DisableEmployee(string userId, CancellationToken ct)
     {
+        // Nobody could undo it when this is the only admin.
+        if (userId == User.FindFirstValue(ClaimTypes.NameIdentifier))
+            return BadRequest(new ErrorResponseDto { Message = "You can't disable your own account.", Code = "OWN_ACCOUNT" });
+
         await _adminService.DisableEmployeeAsync(userId, ct);
         return NoContent();
     }

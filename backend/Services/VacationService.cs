@@ -203,6 +203,9 @@ public class VacationService(AppDbContext db, IMapper mapper) : IVacationService
         if (day.VacationType.IsAdminOnly && !asAdmin)
             throw AdminOnly(day.VacationType.Name);
 
+        if (!asAdmin && await SettlementLockHelper.IsMonthSettledAsync(_db, userId, day.Date, ct))
+            throw new ValidationException("This month has already been settled. Ask an admin to change your leave.");
+
         _db.VacationDays.Remove(day);
         await _db.SaveChangesAsync(ct);
     }

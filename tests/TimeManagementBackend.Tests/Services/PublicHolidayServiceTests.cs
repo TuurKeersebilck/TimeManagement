@@ -412,4 +412,19 @@ public class PublicHolidayServiceTests(PostgresFixture fixture) : DatabaseTestBa
         Assert.Empty(await NewService(StubHttpMessageHandler.RespondingWith(HttpStatusCode.InternalServerError))
             .GetAvailableCountriesAsync());
     }
+
+    [Theory]
+    [InlineData(-11, false)]
+    [InlineData(-10, true)]
+    [InlineData(10, true)]
+    [InlineData(11, false)]
+    public async Task Holidays_AreOnlyFetchedForYearsAroundNow(int yearsFromNow, bool fetched)
+    {
+        await ArrangeCountryAsync();
+        var handler = StubHttpMessageHandler.RespondingWithJson("[]");
+
+        await NewService(handler).GetHolidaysAsync(DateTime.UtcNow.Year + yearsFromNow);
+
+        Assert.Equal(fetched ? 1 : 0, handler.RequestedUris.Count);
+    }
 }

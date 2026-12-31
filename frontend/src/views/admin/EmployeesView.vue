@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { ref, computed, onMounted } from "vue";
+import { useAuth } from "@/composables/useAuth";
 import { formatHours } from "@/lib/hours";
 import { useRouter } from "vue-router";
 import { adminService, type Employee } from "../../services/adminService";
@@ -30,6 +31,7 @@ import {
   Trash2Icon,
 } from "lucide-vue-next";
 
+const { currentUser } = useAuth();
 const toast = useAppToast();
 const router = useRouter();
 const { confirm } = useConfirmDialog();
@@ -254,6 +256,7 @@ function deleteEmployee(emp: Employee) {
                 <TableCell class="text-right w-20">
                   <div class="flex items-center justify-end gap-1">
                     <button
+                      v-if="employee.id !== currentUser?.id"
                       class="p-1.5 rounded hover:bg-destructive/10 text-slate-400 hover:text-destructive transition-colors cursor-pointer opacity-0 group-hover:opacity-100"
                       title="Disable employee"
                       @click.stop="disableEmployee(employee)"
