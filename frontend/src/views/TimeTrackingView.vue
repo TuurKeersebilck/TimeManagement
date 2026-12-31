@@ -16,6 +16,8 @@ import {
 } from "@/services/adjustmentRequestService";
 import { vacationService, type VacationDay } from "@/services/vacationService";
 import { holidayService, type PublicHoliday, type DayOfWeek } from "@/services/holidayService";
+import { startOfWeek, toLocalDateStr, weekdayIndex } from "@/lib/dates";
+import { getCodedError } from "@/utils/apiError";
 import { useClockEventsStore } from "@/composables/useClockEventsStore";
 import { useAppToast } from "@/composables/useAppToast";
 import { extractApiError } from "@/utils/apiError";
@@ -78,6 +80,13 @@ const { clearCache: clearSummariesCache } = useClockEventsStore();
 
 // ─── State ────────────────────────────────────────────────────────────────────
 
+// Live clock
+const now = ref(new Date());
+// Follows the clock, but only triggers what depends on it when the day changes.
+const todayStr = computed(() => toLocalDateStr(now.value));
+const weekStart = computed(() => startOfWeek(new Date(todayStr.value + "T00:00:00")));
+let clockInterval: ReturnType<typeof setInterval> | null = null;
+
 const schedule = ref<WorkScheduleDto | null>(null);
 const today = ref<TodayStatusDto | null>(null);
 const summaries = ref<WorkDaySummaryDto[]>([]);
@@ -103,10 +112,6 @@ const pendingRequests = ref<AdjustmentRequest[]>([]);
 const editingDate = ref<string | null>(null);
 const editingDescription = ref("");
 const savingDate = ref<string | null>(null);
-
-// Live clock
-const now = ref(new Date());
-let clockInterval: ReturnType<typeof setInterval> | null = null;
 
 // ─── Derived clock state ──────────────────────────────────────────────────────
 
@@ -165,8 +170,7 @@ const todayWorkedSeconds = computed(() => {
 // on the backend) rather than the raw schedule, so weekend/holiday/leave-fraction
 // adjustments match what the real flex-balance calculation uses.
 const todayTargetHours = computed<number>(() => {
-  const todayStr = localDateString(new Date());
-  return overtime.value?.perDay.find((p) => p.date === todayStr)?.targetHours ?? 0;
+  return overtime.value?.perDay.find((p) => p.date === todayStr.value)?.targetHours ?? 0;
 });
 
 const todayFlexSeconds = computed(() => todayWorkedSeconds.value - todayTargetHours.value * 3600);
@@ -180,21 +184,15 @@ const monthlyFlexHours = computed(() => overtime.value?.runningBalanceHours ?? n
 // ─── Week / month summary (from DashboardView) ────────────────────────────────
 
 const isWeekend = computed(() => {
-  const day = new Date().getDay();
-  return day === 0 || day === 6;
+  return weekdayIndex(new Date(todayStr.value + "T00:00:00")) >= 5;
 });
 
 const todayHoliday = computed(() => {
-  const todayStr = localDateString(new Date());
-  return holidays.value.find((h) => h.date === todayStr && !h.isWorkingDay) ?? null;
+  return holidays.value.find((h) => h.date === todayStr.value && !h.isWorkingDay) ?? null;
 });
 
 const totalHoursThisWeek = computed(() => {
-  const now = new Date();
-  const daysFromMonday = now.getDay() === 0 ? 6 : now.getDay() - 1;
-  const weekStart = new Date(now);
-  weekStart.setDate(now.getDate() - daysFromMonday);
-  const weekStartStr = localDateString(weekStart);
+  const weekStartStr = toLocalDateStr(weekStart.value);
 
   return summaries.value
     .filter((s) => s.date >= weekStartStr)
@@ -202,8 +200,7 @@ const totalHoursThisWeek = computed(() => {
 });
 
 const totalHoursThisMonth = computed(() => {
-  const now = new Date();
-  const monthStartStr = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-01`;
+  const monthStartStr = `${todayStr.value.slice(0, 7)}-01`;
 
   return summaries.value
     .filter((s) => s.date >= monthStartStr)
@@ -223,16 +220,11 @@ const ALL_DAY_NAMES: DayOfWeek[] =
 const weeklyTarget = computed<number | null>(() => {
   if (!schedule.value) return null;
 
-  const now = new Date();
-  const daysFromMonday = now.getDay() === 0 ? 6 : now.getDay() - 1;
-  const weekStart = new Date(now);
-  weekStart.setDate(now.getDate() - daysFromMonday);
-
   let total = 0;
   for (let i = 0; i < 7; i++) {
-    const d = new Date(weekStart);
-    d.setDate(weekStart.getDate() + i);
-    const dateStr = localDateString(d);
+    const d = new Date(weekStart.value);
+    d.setDate(weekStart.value.getDate() + i);
+    const dateStr = toLocalDateStr(d);
 
     const resolved = overtime.value?.perDay.find((p) => p.date === dateStr);
     if (resolved) {
@@ -327,7 +319,6 @@ type HistoryRow =
   | { kind: "holiday"; data: PublicHoliday };
 
 const mergedHistory = computed<HistoryRow[]>(() => {
-  const todayStr = localDateString(new Date());
   const summaryDates = new Set(summaries.value.map((s) => s.date));
 
   const rows: HistoryRow[] = summaries.value.map((s) => ({
@@ -336,7 +327,7 @@ const mergedHistory = computed<HistoryRow[]>(() => {
   }));
 
   for (const h of holidays.value) {
-    if (!h.isWorkingDay && h.date <= todayStr && !summaryDates.has(h.date)) {
+    if (!h.isWorkingDay && h.date <= todayStr.value && !summaryDates.has(h.date)) {
       rows.push({ kind: "holiday" as const, data: h });
     }
   }
@@ -363,10 +354,6 @@ function breakAutoDeductedMinutesForDay(s: WorkDaySummaryDto): number | null {
 }
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
-
-function localDateString(d: Date): string {
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
-}
 
 function formatUtc(t: string | null | undefined): string {
   if (!t) return "—";
@@ -410,7 +397,7 @@ function adjustMinutes(delta: number) {
 
 function emptyAdjForm() {
   return {
-    date: localDateString(new Date()),
+    date: todayStr.value,
     sessions: [emptySession()] as EditableSession[],
     reason: "",
   };
@@ -488,7 +475,7 @@ async function handleClockIn() {
   // Clock-in overwrites the day's WFH flag; an undo puts back what was planned before.
   const plannedDay = today.value?.workDay;
   const plannedWfh =
-    plannedDay && plannedDay.date === localDateString(new Date())
+    plannedDay && plannedDay.date === todayStr.value
       ? { date: plannedDay.date, workedFromHome: plannedDay.workedFromHome }
       : null;
   try {
@@ -545,13 +532,10 @@ async function handleEndBreak() {
     minuteOffset.value = 0;
     toast.successWithUndo("Break ended", () => handleUndo("BreakEnd"));
   } catch (err: unknown) {
-    // Structured BREAK_TOO_SHORT error
-    const anyErr = err as Record<string, unknown>;
-    const data =
-      (anyErr?.response as Record<string, unknown>)?.data as Record<string, unknown> | undefined;
-    if (data?.code === "BREAK_TOO_SHORT") {
+    const tooShort = getCodedError<{ elapsedMinutes: number; requiredMinutes: number }>(err, "BREAK_TOO_SHORT");
+    if (tooShort) {
       toast.error(
-        `Minimum break not reached: ${data.elapsedMinutes} / ${data.requiredMinutes} min taken today`
+        `Minimum break not reached: ${tooShort.elapsedMinutes} / ${tooShort.requiredMinutes} min taken today`
       );
     } else {
       toast.error(extractApiError(err, "Failed to end break"));
@@ -645,7 +629,7 @@ function loadDescriptionDraft() {
  */
 function resetWfh() {
   const workDay = today.value?.workDay;
-  if (workDay && workDay.date === localDateString(new Date())) {
+  if (workDay && workDay.date === todayStr.value) {
     wfh.value = workDay.workedFromHome;
   } else {
     wfh.value = schedule.value?.defaultWfhWeekdays.includes(ALL_DAY_NAMES[new Date().getDay()]) ?? false;
@@ -686,7 +670,7 @@ async function refreshAll() {
 
 async function loadTodayVacation() {
   try {
-    todayVacation.value = await vacationService.getVacationForDate(localDateString(new Date()));
+    todayVacation.value = await vacationService.getVacationForDate(todayStr.value);
   } catch {
     // Non-critical
   }
@@ -702,17 +686,13 @@ async function loadHolidays() {
 
 async function loadWeekVacations() {
   try {
-    const now = new Date();
-    const daysFromMonday = now.getDay() === 0 ? 6 : now.getDay() - 1;
-    const weekStart = new Date(now);
-    weekStart.setDate(now.getDate() - daysFromMonday);
-    const weekEnd = new Date(weekStart);
-    weekEnd.setDate(weekStart.getDate() + 6);
+    const weekEnd = new Date(weekStart.value);
+    weekEnd.setDate(weekStart.value.getDate() + 6);
 
     weekVacations.value = await vacationService.getVacationDays(
       undefined,
-      localDateString(weekStart),
-      localDateString(weekEnd)
+      toLocalDateStr(weekStart.value),
+      toLocalDateStr(weekEnd)
     );
   } catch {
     // Non-critical
@@ -776,7 +756,7 @@ async function submitAdjustmentRequest() {
     return;
   }
 
-  if (adjForm.value.date > localDateString(new Date())) {
+  if (adjForm.value.date > todayStr.value) {
     toast.error("Adjustment requests cannot be for future dates");
     return;
   }
@@ -1312,7 +1292,7 @@ onUnmounted(() => {
                     <TableCell class="font-medium text-slate-900 dark:text-slate-100 whitespace-nowrap">
                       {{ formatDate(row.data.date) }}
                       <span
-                        v-if="row.data.date === localDateString(new Date())"
+                        v-if="row.data.date === todayStr"
                         class="ml-1.5 inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-semibold bg-primary/10 text-primary"
                       >Today</span>
                       <span

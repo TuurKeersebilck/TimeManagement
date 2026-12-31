@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { extractApiError } from "../apiError";
+import { extractApiError, getCodedError } from "../apiError";
 
 describe("extractApiError", () => {
   beforeEach(() => {
@@ -46,5 +46,15 @@ describe("extractApiError", () => {
     extractApiError({ response: { data: { message: "nope" } } });
 
     expect(console.error).toHaveBeenCalledWith("[API Error]", expect.anything());
+  });
+});
+
+describe("getCodedError", () => {
+  it("returns the body only when the server's code matches", () => {
+    const err = { response: { data: { code: "BREAK_TOO_SHORT", elapsedMinutes: 12 } } };
+    expect(getCodedError<{ elapsedMinutes: number }>(err, "BREAK_TOO_SHORT")?.elapsedMinutes).toBe(12);
+    expect(getCodedError(err, "SETTLEMENT_BLOCKED")).toBeNull();
+    expect(getCodedError(new Error("offline"), "BREAK_TOO_SHORT")).toBeNull();
+    expect(getCodedError(null, "BREAK_TOO_SHORT")).toBeNull();
   });
 });

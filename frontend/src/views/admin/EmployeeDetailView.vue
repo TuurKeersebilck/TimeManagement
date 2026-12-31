@@ -10,7 +10,7 @@ import {
   type WeekSummary,
   type TimeBankAdjustment,
 } from "../../services/adminService";
-import { holidayService, type DayOfWeek } from "../../services/holidayService";
+import { holidayService, WEEKDAYS, type DayOfWeek } from "../../services/holidayService";
 import { extractApiError } from "@/utils/apiError";
 import {
   vacationTypeService,
@@ -64,6 +64,7 @@ import {
   OUTCOME_LABELS,
   STATUS_LABELS,
 } from "@/services/settlementService";
+import { toLocalDateStr } from "@/lib/dates";
 
 const route = useRoute();
 const router = useRouter();
@@ -81,15 +82,6 @@ const loading = ref(false);
 
 // ─── Working hours target ─────────────────────────────────────────────────────
 
-const DAYS_MON_SUN: DayOfWeek[] = [
-  "Monday",
-  "Tuesday",
-  "Wednesday",
-  "Thursday",
-  "Friday",
-  "Saturday",
-  "Sunday",
-];
 
 const target = ref<EmployeeTarget | null>(null);
 const weeklySummary = ref<WeekSummary[]>([]);
@@ -117,11 +109,11 @@ const minBreakForm = ref("");
 const savingMinBreak = ref(false);
 
 const hasWorkdayOverride = computed(() =>
-  DAYS_MON_SUN.some((day) => employeeWorkdayTargets.value[day] !== "")
+  WEEKDAYS.some((day) => employeeWorkdayTargets.value[day] !== "")
 );
 
 const weeklyResolvedHours = computed(() =>
-  DAYS_MON_SUN.reduce((sum, day) => {
+  WEEKDAYS.reduce((sum, day) => {
     const override = employeeWorkdayTargets.value[day];
     const hours = override !== "" ? parseFloat(override) : globalWorkdayTargets.value[day];
     return sum + (Number.isFinite(hours) ? hours : 0);
@@ -131,7 +123,7 @@ const weeklyResolvedHours = computed(() =>
 const saveWorkdayTargets = async () => {
   savingWorkdayTargets.value = true;
   try {
-    const targets = DAYS_MON_SUN.filter((day) => employeeWorkdayTargets.value[day] !== "").map(
+    const targets = WEEKDAYS.filter((day) => employeeWorkdayTargets.value[day] !== "").map(
       (day) => ({ dayOfWeek: day, hours: parseFloat(employeeWorkdayTargets.value[day]) })
     );
     await adminService.setEmployeeWorkdayTargets(userId, targets);
@@ -369,9 +361,9 @@ async function loadAdjustments() {
 
 function openAddAdjustment() {
   const today = new Date();
-  const firstOfNextMonth = new Date(Date.UTC(today.getUTCFullYear(), today.getUTCMonth() + 1, 1));
+  const firstOfNextMonth = new Date(today.getFullYear(), today.getMonth() + 1, 1);
   adjustmentForm.value = {
-    effectiveDate: firstOfNextMonth.toISOString().slice(0, 10),
+    effectiveDate: toLocalDateStr(firstOfNextMonth),
     hours: "",
     reason: "",
   };
@@ -631,7 +623,7 @@ function removeAdjustment(adjustment: TimeBankAdjustment) {
           <!-- Per-weekday override — blank = inherit the global default for that day -->
           <div class="rounded-lg border border-slate-100 dark:border-slate-800 divide-y divide-slate-100 dark:divide-slate-800">
             <div
-              v-for="day in DAYS_MON_SUN"
+              v-for="day in WEEKDAYS"
               :key="day"
               class="flex items-center justify-between gap-3 px-4 py-2"
             >
