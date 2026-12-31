@@ -27,7 +27,7 @@ describe("workSessionService", () => {
 
   const payloadOf = (mock: typeof api.post) => mock.mock.calls[0][1];
 
-  it("clocks in with a whole-minute timestamp and the browser time zone", async () => {
+  it("clocks in with a whole-minute timestamp", async () => {
     await workSessionService.clockIn();
 
     const [url, payload] = api.post.mock.calls[0];
@@ -36,7 +36,6 @@ describe("workSessionService", () => {
     // against its own stamp and silently fall back to server time.
     expect(payload.recordedAt).toBe("2026-03-02T09:17:00.000Z");
     expect(payload.workedFromHome).toBe(false);
-    expect(payload.timeZoneId).toBeTruthy();
   });
 
   it("applies the manual minute offset when clocking in", async () => {

@@ -89,7 +89,6 @@ export type ClockAction = "ClockIn" | "ClockOut" | "BreakStart" | "BreakEnd";
 export interface ClockInPayload {
   recordedAt?: string; // UTC ISO — optional, server falls back to its own stamp
   workedFromHome?: boolean;
-  timeZoneId?: string;
 }
 
 export interface ClockOutPayload {
@@ -125,7 +124,6 @@ export const workSessionService = {
     const payload: ClockInPayload = {
       recordedAt: recordedAt(offsetMinutes),
       workedFromHome,
-      timeZoneId: Intl.DateTimeFormat().resolvedOptions().timeZone,
     };
     return api.post("/worksessions/clock-in", payload).then((r) => r.data);
   },

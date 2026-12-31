@@ -1,5 +1,6 @@
 using Microsoft.EntityFrameworkCore;
 using TimeManagementBackend.Exceptions;
+using TimeManagementBackend.Helpers;
 using TimeManagementBackend.Models;
 using TimeManagementBackend.Models.DTOs;
 using TimeManagementBackend.Services;
@@ -15,9 +16,9 @@ namespace TimeManagementBackend.Tests.Services;
 [Collection(DatabaseCollection.Name)]
 public class WorkSessionServiceTests(PostgresFixture fixture) : DatabaseTestBase(fixture)
 {
-    private static readonly DateOnly Today = DateOnly.FromDateTime(DateTime.UtcNow);
+    private static readonly DateOnly Today = TimeCalculationHelper.BusinessDate(DateTimeOffset.UtcNow);
 
-    private WorkSessionService NewService() => new(NewContext(), Mapper);
+    private WorkSessionService NewService(TimeProvider? clock = null) => new(NewContext(), Mapper, clock);
 
     /// <summary>Server stamps are truncated to the minute, so tests compare against the same.</summary>
     private static DateTimeOffset NowToMinute()
@@ -25,6 +26,13 @@ public class WorkSessionServiceTests(PostgresFixture fixture) : DatabaseTestBase
         var now = DateTimeOffset.UtcNow;
         return new DateTimeOffset(now.Year, now.Month, now.Day, now.Hour, now.Minute, 0, TimeSpan.Zero);
     }
+
+    /// <summary>
+    /// A moment around now, for a session dated today. Not a time of day: between midnight in
+    /// Brussels and midnight UTC, today at the current UTC time is still to come.
+    /// </summary>
+    private static TimeSpan HoursFromNow(double hours) =>
+        DateTimeOffset.UtcNow.AddHours(hours) - TestData.At(Today, TimeSpan.Zero);
 
     private async Task<User> ArrangeUserAsync()
     {
@@ -159,29 +167,113 @@ public class WorkSessionServiceTests(PostgresFixture fixture) : DatabaseTestBase
         Assert.Equal(2, await NewContext().WorkSessions.CountAsync());
     }
 
-    [Fact]
-    public async Task ClockIn_DerivesTheDateFromTheSuppliedTimeZone()
+    [Theory]
+    [InlineData("2026-03-02T22:30:00Z", "2026-03-02")] // 23:30 in Brussels
+    [InlineData("2026-03-02T23:30:00Z", "2026-03-03")] // 00:30 in Brussels, still yesterday in UTC
+    [InlineData("2026-07-01T22:30:00Z", "2026-07-02")] // 00:30 in summer time
+    public async Task ClockIn_BelongsToTheCompanysDate_AndTodayShowsIt(string utcNow, string expected)
     {
-        // At 23:30 UTC it is already tomorrow in Auckland; the day the work belongs to is
-        // the employee's local day, not the server's.
         var user = await ArrangeUserAsync();
-        var utcNow = DateTimeOffset.UtcNow;
+        var clock = new FixedTimeProvider(DateTimeOffset.Parse(utcNow));
 
-        await NewService().ClockInAsync(user.Id, new ClockInDto { TimeZoneId = "Pacific/Auckland" });
+        await NewService(clock).ClockInAsync(user.Id, new ClockInDto());
 
-        var expected = DateOnly.FromDateTime(TimeZoneInfo.ConvertTimeFromUtc(
-            utcNow.UtcDateTime, TimeZoneInfo.FindSystemTimeZoneById("Pacific/Auckland")));
-        Assert.Equal(expected, (await NewContext().WorkSessions.SingleAsync()).Date);
+        Assert.Equal(DateOnly.Parse(expected), (await NewContext().WorkSessions.SingleAsync()).Date);
+        Assert.NotNull((await NewService(clock).GetTodayAsync(user.Id)).OpenSession);
     }
 
     [Fact]
-    public async Task ClockIn_FallsBackToUtcForAnUnknownTimeZone()
+    public async Task Today_KeepsShowingTheDayOfARunningSessionAfterMidnight()
+    {
+        // In at 18:00 in Brussels, after an earlier session that day, and still working at 00:30.
+        var user = await ArrangeUserAsync();
+        var evening = new DateTimeOffset(2026, 3, 2, 17, 0, 0, TimeSpan.Zero);
+        Db.AddClosedSession(user.Id, new DateOnly(2026, 3, 2), TimeSpan.FromHours(8), TimeSpan.FromHours(10));
+        await Db.SaveChangesAsync();
+        await NewService(new FixedTimeProvider(evening)).ClockInAsync(user.Id, new ClockInDto { WorkedFromHome = true });
+        var night = NewService(new FixedTimeProvider(evening.AddHours(6.5)));
+
+        var status = await night.GetTodayAsync(user.Id);
+
+        Assert.Equal(new DateOnly(2026, 3, 2), status.OpenSession?.Date);
+        Assert.Single(status.ClosedSessions);
+        Assert.True(status.WorkDay?.WorkedFromHome);
+
+        await night.ClockOutAsync(user.Id, new ClockOutDto());
+        status = await night.GetTodayAsync(user.Id);
+        Assert.Null(status.OpenSession);
+        Assert.Empty(status.ClosedSessions); // from here on it's the new day
+    }
+
+    // ── Clocking the same minutes twice ───────────────────────────────────────
+
+    private static readonly DateTimeOffset Noon = new(2026, 3, 2, 12, 0, 0, TimeSpan.Zero);
+
+    [Fact]
+    public async Task ClockingInAndOutRepeatedly_CannotCountTheSameMinutesTwice()
+    {
+        // Within one minute: in at "11:55", out at "12:05", and again. Each round used to add 10 minutes.
+        var user = await ArrangeUserAsync();
+        var service = NewService(new FixedTimeProvider(Noon));
+
+        for (var i = 0; i < 3; i++)
+        {
+            await service.ClockInAsync(user.Id, new ClockInDto { RecordedAt = Noon.AddMinutes(-5) });
+            await service.ClockOutAsync(user.Id, new ClockOutDto { RecordedAt = Noon.AddMinutes(5) });
+        }
+
+        var sessions = await NewContext().WorkSessions.OrderBy(s => s.Id).ToListAsync();
+        Assert.Equal(10, sessions.Sum(s => (s.ClockOut!.Value - s.ClockIn).TotalMinutes));
+        Assert.Equal(Noon.AddMinutes(5), sessions[1].ClockIn);
+    }
+
+    [Fact]
+    public async Task ClockIn_WithAnEarlierTime_StartsAtTheLastClockOut()
     {
         var user = await ArrangeUserAsync();
+        Db.AddClosedSession(user.Id, new DateOnly(2026, 3, 2), TimeSpan.FromHours(9), new TimeSpan(11, 58, 0));
+        await Db.SaveChangesAsync();
 
-        await NewService().ClockInAsync(user.Id, new ClockInDto { TimeZoneId = "Mars/Olympus_Mons" });
+        var dto = await NewService(new FixedTimeProvider(Noon))
+            .ClockInAsync(user.Id, new ClockInDto { RecordedAt = Noon.AddMinutes(-4) });
 
-        Assert.Equal(Today, (await NewContext().WorkSessions.SingleAsync()).Date);
+        Assert.Equal(Noon.AddMinutes(-2), dto.ClockIn);
+    }
+
+    [Fact]
+    public async Task ClockInThatLiesAhead_DoesNotBlockTheNextAction()
+    {
+        // Out at "12:05" and straight back in, so the session starts at 12:05. Then at 12:02:
+        var user = await ArrangeUserAsync();
+        Db.AddClosedSession(user.Id, new DateOnly(2026, 3, 2), TimeSpan.FromHours(9), new TimeSpan(12, 5, 0));
+        await Db.SaveChangesAsync();
+        await NewService(new FixedTimeProvider(Noon)).ClockInAsync(user.Id, new ClockInDto());
+        var later = NewService(new FixedTimeProvider(Noon.AddMinutes(2)));
+
+        var started = await later.StartBreakAsync(user.Id, new StartBreakDto());
+        Assert.Equal(Noon.AddMinutes(5), started.BreakStart);
+
+        await later.UndoActionAsync(user.Id, ClockAction.BreakStart);
+        var closed = await later.ClockOutAsync(user.Id, new ClockOutDto());
+        Assert.Equal(closed.ClockIn, closed.ClockOut);
+    }
+
+    [Fact]
+    public async Task ClockIn_IgnoresOtherEmployeesInvalidatedAndPlannedHours()
+    {
+        var user = await ArrangeUserAsync();
+        var colleague = Db.AddUser("Colin Colleague");
+        await Db.SaveChangesAsync();
+        var day = new DateOnly(2026, 3, 2);
+        Db.AddClosedSession(colleague.Id, day, TimeSpan.FromHours(9), TimeSpan.FromHours(12));
+        Db.AddClosedSession(user.Id, day, TimeSpan.FromHours(9), TimeSpan.FromHours(12)).Status = WorkSessionStatus.Invalidated;
+        Db.AddClosedSession(user.Id, day, TimeSpan.FromHours(13), TimeSpan.FromHours(17)); // entered ahead by an admin
+        await Db.SaveChangesAsync();
+
+        var dto = await NewService(new FixedTimeProvider(Noon))
+            .ClockInAsync(user.Id, new ClockInDto { RecordedAt = Noon.AddMinutes(-3) });
+
+        Assert.Equal(Noon.AddMinutes(-3), dto.ClockIn);
     }
 
     // ── Clock out ─────────────────────────────────────────────────────────────
@@ -233,7 +325,7 @@ public class WorkSessionServiceTests(PostgresFixture fixture) : DatabaseTestBase
     {
         var user = await ArrangeUserAsync();
         // An open session stamped an hour into the future makes "now" an invalid clock-out.
-        Db.AddOpenSession(user.Id, Today, DateTimeOffset.UtcNow.TimeOfDay.Add(TimeSpan.FromHours(1)));
+        Db.AddOpenSession(user.Id, Today, HoursFromNow(1));
         await Db.SaveChangesAsync();
 
         var ex = await Assert.ThrowsAsync<ValidationException>(() =>
@@ -353,9 +445,9 @@ public class WorkSessionServiceTests(PostgresFixture fixture) : DatabaseTestBase
         // The minimum is per day: after a full lunch in a closed session, a later break can end at once.
         var user = await ArrangeUserAsync();
         Db.AddConfiguration(minimumBreakMinutes: 30);
-        var earlier = Db.AddClosedSession(user.Id, Today, TimeSpan.Zero, TimeSpan.FromMinutes(1));
+        var earlier = Db.AddClosedSession(user.Id, Today, HoursFromNow(-6), HoursFromNow(-5));
         earlier.Breaks.Add(EndedBreak(NowToMinute().AddHours(-3), 30));
-        Db.AddOpenSession(user.Id, Today, TimeSpan.Zero);
+        Db.AddOpenSession(user.Id, Today, HoursFromNow(-4));
         await Db.SaveChangesAsync();
         await NewService().StartBreakAsync(user.Id, new StartBreakDto());
 
@@ -369,7 +461,7 @@ public class WorkSessionServiceTests(PostgresFixture fixture) : DatabaseTestBase
     {
         var user = await ArrangeUserAsync();
         Db.AddConfiguration(minimumBreakMinutes: 30);
-        var session = Db.AddOpenSession(user.Id, Today, TimeSpan.Zero);
+        var session = Db.AddOpenSession(user.Id, Today, HoursFromNow(-4));
         session.Breaks.Add(EndedBreak(NowToMinute().AddMinutes(-40), 20));
         await Db.SaveChangesAsync();
         await NewService().StartBreakAsync(user.Id, new StartBreakDto());
@@ -385,12 +477,12 @@ public class WorkSessionServiceTests(PostgresFixture fixture) : DatabaseTestBase
     {
         var user = await ArrangeUserAsync();
         Db.AddConfiguration(minimumBreakMinutes: 30);
-        var invalidated = Db.AddClosedSession(user.Id, Today, TimeSpan.Zero, TimeSpan.FromMinutes(1));
+        var invalidated = Db.AddClosedSession(user.Id, Today, HoursFromNow(-6), HoursFromNow(-5));
         invalidated.Status = WorkSessionStatus.Invalidated;
         invalidated.Breaks.Add(EndedBreak(NowToMinute().AddHours(-3), 30));
         var yesterday = Db.AddClosedSession(user.Id, Today.AddDays(-1), TimeSpan.FromHours(8), TimeSpan.FromHours(17));
         yesterday.Breaks.Add(EndedBreak(NowToMinute().AddDays(-1), 30));
-        Db.AddOpenSession(user.Id, Today, TimeSpan.Zero);
+        Db.AddOpenSession(user.Id, Today, HoursFromNow(-4));
         await Db.SaveChangesAsync();
         await NewService().StartBreakAsync(user.Id, new StartBreakDto());
 
@@ -406,7 +498,7 @@ public class WorkSessionServiceTests(PostgresFixture fixture) : DatabaseTestBase
         // BreakStart keeps seconds while end stamps are truncated to the minute, so a break
         // ended in its own starting minute would otherwise compute as negative time.
         var user = await ArrangeUserAsync();
-        var session = Db.AddOpenSession(user.Id, Today, DateTimeOffset.UtcNow.TimeOfDay.Subtract(TimeSpan.FromHours(1)));
+        var session = Db.AddOpenSession(user.Id, Today, HoursFromNow(-1));
         await Db.SaveChangesAsync();
 
         var breakStart = NowToMinute().AddSeconds(30);
@@ -613,7 +705,7 @@ public class WorkSessionServiceTests(PostgresFixture fixture) : DatabaseTestBase
     public async Task GetTodayLive_ReportsElapsedTimeNetOfBreaks()
     {
         var user = await ArrangeUserAsync();
-        var session = Db.AddOpenSession(user.Id, Today, DateTimeOffset.UtcNow.TimeOfDay.Subtract(TimeSpan.FromHours(2)));
+        var session = Db.AddOpenSession(user.Id, Today, HoursFromNow(-2));
         await Db.SaveChangesAsync();
         Db.BreakRecords.Add(new BreakRecord
         {
@@ -636,7 +728,7 @@ public class WorkSessionServiceTests(PostgresFixture fixture) : DatabaseTestBase
     public async Task GetTodayLive_ExcludesAnOngoingBreakFromElapsedTime()
     {
         var user = await ArrangeUserAsync();
-        var session = Db.AddOpenSession(user.Id, Today, DateTimeOffset.UtcNow.TimeOfDay.Subtract(TimeSpan.FromHours(2)));
+        var session = Db.AddOpenSession(user.Id, Today, HoursFromNow(-2));
         await Db.SaveChangesAsync();
         Db.BreakRecords.Add(new BreakRecord
         {
