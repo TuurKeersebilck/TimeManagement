@@ -895,7 +895,7 @@ public class AdminServiceTests(PostgresFixture fixture) : DatabaseTestBase(fixtu
         Db.WorkDays.Add(new WorkDay { UserId = jane.Id, Date = March(2), WorkedFromHome = true });
         Db.AddVacationDay(jane.Id, annual, March(9), 1.0m);
         Db.AddVacationDay(jane.Id, sick, March(10), 0.5m);                                 // half day, half worked
-        Db.AddClosedSession(jane.Id, March(10), At(9), At(13));
+        Db.AddClosedSession(jane.Id, March(10), At(9), At(13, 30), (At(11), At(11, 30)));
         Db.AddHoliday(March(16), "Founders' Day, observed");
         Db.AddHoliday(March(17), "Working Holiday", isWorkingDay: true);
         Db.AddHoliday(March(23), "Worked Holiday");
@@ -920,7 +920,7 @@ public class AdminServiceTests(PostgresFixture fixture) : DatabaseTestBase(fixtu
             2026-03-03;Tuesday;"Doe; Jane";5.83;-1.77;;;No
             2026-03-04;Wednesday;"Doe; Jane";1.5;1.5;;;No
             2026-03-09;Monday;"Doe; Jane";0;0;"Annual; Leave";1;
-            2026-03-10;Tuesday;"Doe; Jane";3.5;-0.3;'=Sick;0.5;No
+            2026-03-10;Tuesday;"Doe; Jane";4;0.2;'=Sick;0.5;No
             2026-03-16;Monday;"Bram ""B"" Late";0;0;"Holiday: Founders' Day, observed";;
             2026-03-16;Monday;"Doe; Jane";0;0;"Holiday: Founders' Day, observed";;
             2026-03-16;Monday;Gone Employee;0;0;"Holiday: Founders' Day, observed";;
@@ -940,7 +940,7 @@ public class AdminServiceTests(PostgresFixture fixture) : DatabaseTestBase(fixtu
 
             Employee;Total Hours Worked;Total Overtime;Adjustments;Flex Balance;Approved Overtime (settlement);Outcome;Notes
             "Bram ""B"" Late";7.6;-23.2;0;-23.2;;;
-            "Doe; Jane";21;-21.6;1.25;-20.35;1.5;Paid;"'-paid ""early""; see mail"
+            "Doe; Jane";21.5;-21.1;1.25;-19.85;1.5;Paid;"'-paid ""early""; see mail"
             Gone Employee;7.5;-0.5;0;-0.5;;;
             Never Logged;0;0;0;0;;;
 
