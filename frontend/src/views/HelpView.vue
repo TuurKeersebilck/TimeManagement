@@ -342,7 +342,7 @@ function toggle(section: string) {
               </div>
               <div class="space-y-1.5">
                 <p class="text-xs font-semibold uppercase tracking-wider text-slate-400 dark:text-slate-500">Adjustment requests from employees</p>
-                <p class="text-sm text-slate-600 dark:text-slate-400">Found under <span class="font-medium text-slate-700 dark:text-slate-300">Settings → Adjustment Requests</span>. A badge in the menu shows how many are waiting. Approve or reject them there, or approve with the one-click link in the notification email. Approving replaces that day's sessions with the requested ones. Pending requests block the month's settlement until they're handled.</p>
+                <p class="text-sm text-slate-600 dark:text-slate-400">Found under <span class="font-medium text-slate-700 dark:text-slate-300">Settings → Adjustment Requests</span>. A badge in the menu shows how many are waiting. Approve or reject them there, or open the link in the notification email, check the request and click Approve. Approving replaces that day's sessions with the requested ones. Pending requests block the month's settlement until they're handled.</p>
               </div>
             </div>
           </div>
@@ -486,7 +486,7 @@ function toggle(section: string) {
               <div class="space-y-1.5">
                 <p class="text-xs font-semibold uppercase tracking-wider text-slate-400 dark:text-slate-500">Emails the app sends</p>
                 <ul class="text-sm text-slate-600 dark:text-slate-400 space-y-1 list-disc list-inside">
-                  <li><span class="font-medium text-slate-700 dark:text-slate-300">Adjustment request</span> — to the admin notification address when an employee submits one, with a one-click approve link</li>
+                  <li><span class="font-medium text-slate-700 dark:text-slate-300">Adjustment request</span> — to the admin notification address when an employee submits one, with a link to check and approve it</li>
                   <li><span class="font-medium text-slate-700 dark:text-slate-300">Vacation request</span> — to the admin notification address when an employee submits a vacation request (one email per submit, listing every period), with a link to review it in the app</li>
                   <li><span class="font-medium text-slate-700 dark:text-slate-300">Settlement reminders</span> — to the admin notification address when settlements are ready, and every Monday while any are pending</li>
                   <li><span class="font-medium text-slate-700 dark:text-slate-300">Missed clock-in</span> — to an employee the morning after a working day without any clock-in (not on full-day leave)</li>

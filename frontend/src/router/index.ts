@@ -40,6 +40,14 @@ const routes: Array<RouteRecordRaw> = [
     meta: { guest: true },
   },
 
+  // Emailed link of a time adjustment request: the token is the credential, so it works both
+  // signed in and signed out. The backend builds this path (TimeAdjustmentRequestService).
+  {
+    path: "/approve-adjustment",
+    name: "approve-adjustment",
+    component: () => import("../views/ApproveAdjustmentView.vue"),
+  },
+
   {
     path: "/time-tracking",
     redirect: "/",
