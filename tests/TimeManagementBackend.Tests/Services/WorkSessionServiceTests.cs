@@ -704,8 +704,10 @@ public class WorkSessionServiceTests(PostgresFixture fixture) : DatabaseTestBase
         Assert.Equal(8.0, summary.TotalWorkedHours, 3);
     }
 
-    [Fact]
-    public async Task GetSummaries_DeductNoMinimumBreakOnAHalfDayOfLeave()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)] // the days stay when an admin deletes the type, and payroll still counts them
+    public async Task GetSummaries_DeductNoMinimumBreakOnAHalfDayOfLeave(bool typeDeletedLater)
     {
         var user = await ArrangeUserAsync();
         Db.AddConfiguration(minimumBreakMinutes: 30);
@@ -714,6 +716,7 @@ public class WorkSessionServiceTests(PostgresFixture fixture) : DatabaseTestBase
         var date = new DateOnly(2026, 3, 2);
         Db.AddVacationDay(user.Id, type, date, 0.5m);
         Db.AddClosedSession(user.Id, date, TimeSpan.FromHours(9), TimeSpan.FromHours(13));
+        type.IsDeleted = typeDeletedLater;
         await Db.SaveChangesAsync();
 
         var summary = Assert.Single(await NewService().GetSummariesAsync(user.Id, date, date));

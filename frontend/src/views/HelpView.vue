@@ -363,7 +363,7 @@ function toggle(section: string) {
                 <p class="text-xs font-semibold uppercase tracking-wider text-slate-400 dark:text-slate-500">How the balance is calculated</p>
                 <ul class="text-sm text-slate-600 dark:text-slate-400 space-y-1 list-disc list-inside">
                   <li>Each day, hours worked are compared with that weekday's target (half a target on a half day of leave, none on full leave, holidays or weekends).</li>
-                  <li>If the breaks logged on a day add up to less than the minimum break, the missing minutes are deducted automatically (the whole minimum when no break was logged).</li>
+                  <li>If the breaks logged on a day add up to less than the minimum break, the missing minutes are deducted automatically (the whole minimum when no break was logged). Not on a half day of leave, which needs no break.</li>
                   <li>Today only counts against an employee once the day is over, so nobody starts the day a full day behind; hours beyond today's target count as soon as they clock out.</li>
                   <li>An employee counts from their first logged day, and a disabled employee until their last — so a mid-month start doesn't show up as missed days.</li>
                   <li>Flex adjustments (manual or carried over from a settlement) are added to the month they're dated in.</li>

@@ -439,7 +439,12 @@ public class WorkSessionService(AppDbContext db, IMapper mapper) : IWorkSessionS
             .GroupBy(v => v.Date)
             .ToDictionary(g => g.Key, g => g.OrderByDescending(v => v.Amount).First());
 
-        var leaveByDate = vacations.GroupBy(v => v.Date).ToDictionary(g => g.Key, g => g.Sum(v => v.Amount));
+        // Not from the list above: that one leaves out days whose leave type was deleted since.
+        var leaveByDate = await db.VacationDays
+            .Where(v => v.UserId == userId)
+            .GroupBy(v => v.Date)
+            .Select(g => new { Date = g.Key, Total = g.Sum(v => v.Amount) })
+            .ToDictionaryAsync(g => g.Date, g => g.Total, ct);
 
         var workDayByDate = workDays.ToDictionary(d => d.Date);
 

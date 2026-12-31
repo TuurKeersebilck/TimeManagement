@@ -39,7 +39,7 @@ public static class TimeCalculationHelper
 
     /// <summary>
     /// The minimum break on a day with <paramref name="leaveAmount"/> days of leave in total. Someone
-    /// who works half a day needs no break, and can't log one either, so nothing may be deducted.
+    /// who works half a day needs no break, and can't start one on such a day either.
     /// </summary>
     public static int? MinimumBreakOnDay(int? minimumBreakMinutes, decimal leaveAmount) =>
         IsHalfDayOfLeave(leaveAmount) ? null : minimumBreakMinutes;
