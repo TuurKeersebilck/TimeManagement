@@ -83,8 +83,10 @@ public class ExceptionHandlingMiddleware
                 message = ex.Message;
                 break;
             default:
-                _logger.LogError(exception, "Unhandled exception processing request {Method} {Path}",
-                    context.Request.Method, context.Request.Path);
+                // The route, not the address: that can hold a token (calendar feed).
+                _logger.LogError(exception, "Unhandled exception processing request {Method} {Route}",
+                    context.Request.Method,
+                    (context.GetEndpoint() as RouteEndpoint)?.RoutePattern.RawText ?? "(no route)");
                 statusCode = HttpStatusCode.InternalServerError;
                 message = "An unexpected error occurred.";
                 break;

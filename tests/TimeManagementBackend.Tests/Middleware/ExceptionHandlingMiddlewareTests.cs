@@ -1,6 +1,9 @@
 using System.Net;
 using System.Text.Json;
 using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Routing;
+using Microsoft.AspNetCore.Routing.Patterns;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using TimeManagementBackend.Exceptions;
 using TimeManagementBackend.Middleware;
@@ -125,5 +128,31 @@ public class ExceptionHandlingMiddlewareTests
         Assert.Equal("application/json", contentType);
         Assert.Contains("\"message\"", body);
         Assert.DoesNotContain("\"Message\"", body);
+    }
+
+    [Fact]
+    public async Task UnhandledErrors_LogTheRouteWithoutTheTokenInTheAddress()
+    {
+        var logger = new CollectingLogger();
+        var context = new DefaultHttpContext();
+        context.Response.Body = new MemoryStream();
+        context.Request.Path = "/api/calendar/secret-token/feed.ics";
+        context.SetEndpoint(new RouteEndpoint(_ => Task.CompletedTask,
+            RoutePatternFactory.Parse("api/calendar/{token}/feed.ics"), 0, null, null));
+
+        await new ExceptionHandlingMiddleware(_ => throw new TimeoutException("database"), logger).InvokeAsync(context);
+
+        var line = Assert.Single(logger.Lines);
+        Assert.Contains("api/calendar/{token}/feed.ics", line);
+        Assert.DoesNotContain("secret-token", line);
+    }
+
+    private sealed class CollectingLogger : ILogger<ExceptionHandlingMiddleware>
+    {
+        public List<string> Lines { get; } = [];
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+        public bool IsEnabled(LogLevel logLevel) => true;
+        public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception,
+            Func<TState, Exception?, string> formatter) => Lines.Add(formatter(state, exception));
     }
 }

@@ -60,6 +60,6 @@ public class CalendarController(
         var backendUrl = configuration["BackendUrl"];
         if (string.IsNullOrEmpty(backendUrl))
             backendUrl = $"{Request.Scheme}://{Request.Host}";
-        return $"{backendUrl}/api/calendar/{rawToken}/feed.ics";
+        return $"{backendUrl.TrimEnd('/')}/api/calendar/{rawToken}/feed.ics";
     }
 }
