@@ -148,13 +148,27 @@ public class VacationServiceTests(PostgresFixture fixture) : DatabaseTestBase(fi
     }
 
     [Fact]
+    public async Task CreateRange_RefusesAnEndBeforeTheStart()
+    {
+        var (user, type) = await ArrangeAsync();
+
+        var ex = await Assert.ThrowsAsync<ValidationException>(() =>
+            NewService().CreateVacationRangeAsync(user.Id, new CreateVacationRangeDto
+            {
+                VacationTypeId = type.Id, StartDate = Monday, EndDate = Monday.AddDays(-1), Amount = 1.0m,
+            }));
+
+        Assert.Contains("End date", ex.Message);
+    }
+
+    [Fact]
     public async Task CreateDay_RefusesANonWorkingPublicHoliday()
     {
         var (user, type) = await ArrangeAsync();
         Db.AddHoliday(Monday, "Easter Monday");
         await Db.SaveChangesAsync();
 
-        var ex = await Assert.ThrowsAsync<ArgumentException>(() =>
+        var ex = await Assert.ThrowsAsync<ValidationException>(() =>
             NewService().CreateVacationDayAsync(user.Id, new CreateVacationDayDto
             {
                 VacationTypeId = type.Id, Date = Monday, Amount = 1.0m,
@@ -321,7 +335,7 @@ public class VacationServiceTests(PostgresFixture fixture) : DatabaseTestBase(fi
     {
         var (user, type) = await ArrangeAsync();
 
-        await Assert.ThrowsAsync<ArgumentException>(() =>
+        await Assert.ThrowsAsync<ValidationException>(() =>
             NewService().CreateVacationRangeAsync(user.Id, new CreateVacationRangeDto
             {
                 VacationTypeId = type.Id, StartDate = Tuesday, EndDate = Monday, Amount = 1.0m,

@@ -304,7 +304,7 @@ public class PublicHolidayServiceTests(PostgresFixture fixture) : DatabaseTestBa
     {
         await ArrangeCountryAsync();
 
-        await Assert.ThrowsAsync<ArgumentException>(() =>
+        await Assert.ThrowsAsync<ValidationException>(() =>
             NewService(StubHttpMessageHandler.Failing())
                 .AddCustomHolidayAsync(new CreateHolidayDto { Date = "not-a-date", Name = "Company Day" }));
     }
