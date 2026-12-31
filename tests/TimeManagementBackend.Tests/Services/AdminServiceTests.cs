@@ -87,6 +87,48 @@ public class AdminServiceTests(PostgresFixture fixture) : DatabaseTestBase(fixtu
     }
 
     [Fact]
+    public async Task DaySummaries_DeductNoMinimumBreakOnAHalfDayOfLeave()
+    {
+        var emma = await ArrangeMondayOnlyEmployeeAsync();
+        var bram = Db.AddUser("Bram Employee");
+        Db.AddConfiguration(minimumBreakMinutes: 30);
+        var type = Db.AddVacationType("Annual Leave");
+        await Db.SaveChangesAsync();
+        Db.AddVacationDay(emma.Id, type, Monday, 0.5m);
+        Db.AddClosedSession(emma.Id, Monday, TimeSpan.FromHours(9), TimeSpan.FromHours(13));
+        Db.AddClosedSession(emma.Id, Monday.AddDays(1), TimeSpan.FromHours(9), TimeSpan.FromHours(13));
+        Db.AddClosedSession(bram.Id, Monday, TimeSpan.FromHours(9), TimeSpan.FromHours(13));
+        await Db.SaveChangesAsync();
+
+        var summaries = (await NewService().GetAllDaySummariesAsync()).ToDictionary(s => (s.UserId, s.Date));
+
+        Assert.Equal(4.0, summaries[(emma.Id, Monday)].TotalHours, 3);
+        Assert.Null(summaries[(emma.Id, Monday)].BreakAutoDeductedMinutes);
+        // Only that employee, only that day.
+        Assert.Equal(30, summaries[(emma.Id, Monday.AddDays(1))].BreakAutoDeductedMinutes);
+        Assert.Equal(30, summaries[(bram.Id, Monday)].BreakAutoDeductedMinutes);
+    }
+
+    [Fact]
+    public async Task WeeklyHours_DeductNoMinimumBreakOnAHalfDayOfLeave()
+    {
+        var user = await ArrangeMondayOnlyEmployeeAsync();
+        Db.AddConfiguration(minimumBreakMinutes: 30);
+        var type = Db.AddVacationType("Annual Leave");
+        await Db.SaveChangesAsync();
+        var (weekStart, _) = TimeCalculationHelper.GetCurrentWeekBounds();
+        Db.AddVacationDay(user.Id, type, weekStart, 0.5m);
+        Db.AddClosedSession(user.Id, weekStart, TimeSpan.FromHours(9), TimeSpan.FromHours(13));
+        await Db.SaveChangesAsync();
+
+        var employee = Assert.Single(await NewService().GetEmployeesAsync(UserRole.Employee));
+        var thisWeek = (await NewService().GetEmployeeWeeklySummaryAsync(user.Id, 1)).Single();
+
+        Assert.Equal(4m, employee.WeeklyHoursLogged);
+        Assert.Equal(4m, thisWeek.HoursLogged);
+    }
+
+    [Fact]
     public async Task DaySummaries_LeaveOutAdmins()
     {
         // Admins don't log hours; a stray session (e.g. from before a role change) must not
@@ -688,6 +730,20 @@ public class AdminServiceTests(PostgresFixture fixture) : DatabaseTestBase(fixtu
         await Db.SaveChangesAsync();
 
         Assert.Equal("2026-03-02;Monday;Emma Employee;7.5;-0.5;;;No", await MondayRowAsync());
+    }
+
+    [Fact]
+    public async Task Payroll_DeductsNoMinimumBreakOnAHalfDayOfLeave()
+    {
+        var user = await ArrangeMondayOnlyEmployeeAsync();
+        Db.AddConfiguration(minimumBreakMinutes: 30);
+        var type = Db.AddVacationType("Annual Leave");
+        await Db.SaveChangesAsync();
+        Db.AddVacationDay(user.Id, type, Monday, 0.5m);
+        Db.AddClosedSession(user.Id, Monday, TimeSpan.FromHours(9), TimeSpan.FromHours(13));
+        await Db.SaveChangesAsync();
+
+        Assert.Equal("2026-03-02;Monday;Emma Employee;4;0;Annual Leave;0.5;No", await MondayRowAsync());
     }
 
     [Fact]

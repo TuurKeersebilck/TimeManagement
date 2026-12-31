@@ -274,7 +274,7 @@ const completedBreakSecondsToday = computed<number>(() => {
 });
 
 const breakRemainingSeconds = computed<number | null>(() => {
-  const minimum = schedule.value?.minimumBreakMinutes;
+  const minimum = isHalfDayVacation.value ? null : schedule.value?.minimumBreakMinutes;
   if (!minimum || !isOnBreak.value) return null;
   return breakSecondsRemaining({
     minimumMinutes: minimum,

@@ -157,7 +157,7 @@ public class WorkSessionService(AppDbContext db, IMapper mapper, TimeProvider? c
                 .Where(v => v.UserId == userId && v.Date == session.Date)
                 .SumAsync(v => (decimal?)v.Amount, ct) ?? 0m;
 
-            if (vacationTotal == 0.5m)
+            if (TimeCalculationHelper.IsHalfDayOfLeave(vacationTotal))
                 throw new ValidationException("Breaks are not permitted on half-day vacation days.");
 
             var breakRecord = new BreakRecord
@@ -211,7 +211,12 @@ public class WorkSessionService(AppDbContext db, IMapper mapper, TimeProvider? c
 
             var config = await db.AppConfigurations.FirstOrDefaultAsync(ct);
             var target = await db.EmployeeTargets.FirstOrDefaultAsync(t => t.UserId == userId, ct);
-            var minimumMinutes = TimeCalculationHelper.ResolveMinimumBreakMinutes(target, config);
+            var leaveToday = await db.VacationDays
+                .Where(v => v.UserId == userId && v.Date == session.Date)
+                .SumAsync(v => (decimal?)v.Amount, ct) ?? 0m;
+            // Leave can be booked during the break, which then has no minimum any more.
+            var minimumMinutes = TimeCalculationHelper.MinimumBreakOnDay(
+                TimeCalculationHelper.ResolveMinimumBreakMinutes(target, config), leaveToday);
 
             if (minimumMinutes is > 0)
             {
@@ -452,6 +457,13 @@ public class WorkSessionService(AppDbContext db, IMapper mapper, TimeProvider? c
             .GroupBy(v => v.Date)
             .ToDictionary(g => g.Key, g => g.OrderByDescending(v => v.Amount).First());
 
+        // Not from the list above: that one leaves out days whose leave type was deleted since.
+        var leaveByDate = await db.VacationDays
+            .Where(v => v.UserId == userId)
+            .GroupBy(v => v.Date)
+            .Select(g => new { Date = g.Key, Total = g.Sum(v => v.Amount) })
+            .ToDictionaryAsync(g => g.Date, g => g.Total, ct);
+
         var workDayByDate = workDays.ToDictionary(d => d.Date);
 
         var config = await db.AppConfigurations.AsNoTracking().FirstOrDefaultAsync(ct);
@@ -464,7 +476,8 @@ public class WorkSessionService(AppDbContext db, IMapper mapper, TimeProvider? c
             {
                 // Same per-day rule as the overtime balance and payroll (breaks topped up to the
                 // daily minimum), so the day rows and week/month totals match them.
-                var (workedMinutes, _) = TimeCalculationHelper.CalculateDayWorkedMinutes(g, minimumBreakMinutes);
+                var (workedMinutes, _) = TimeCalculationHelper.CalculateDayWorkedMinutes(
+                    g, TimeCalculationHelper.MinimumBreakOnDay(minimumBreakMinutes, leaveByDate.GetValueOrDefault(g.Key)));
                 var totalHours = workedMinutes / 60.0;
 
                 vacationByDate.TryGetValue(g.Key, out var vacation);
