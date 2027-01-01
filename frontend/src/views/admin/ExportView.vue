@@ -2,6 +2,7 @@
 import { ref, computed, onMounted } from "vue";
 import { adminService, type Employee } from "../../services/adminService";
 import { useAppToast } from "@/composables/useAppToast";
+import { useApiCall } from "@/composables/useApiCall";
 import {
   Select,
   SelectContent,
@@ -17,8 +18,6 @@ const toast = useAppToast();
 
 const employees = ref<Employee[]>([]);
 const selectedEmployeeId = ref<string>("all");
-const loading = ref(false);
-const exporting = ref(false);
 
 const now = new Date();
 const selectedYear = ref<string>(String(now.getFullYear()));
@@ -49,10 +48,9 @@ const selectedEmployeeName = computed(() => {
   return employees.value.find((e) => e.id === selectedEmployeeId.value)?.fullName ?? "";
 });
 
-const handleExport = async () => {
-  exporting.value = true;
-  const userId = selectedEmployeeId.value === "all" ? undefined : selectedEmployeeId.value;
-  try {
+const { execute: handleExport, loading: exporting } = useApiCall(
+  async () => {
+    const userId = selectedEmployeeId.value === "all" ? undefined : selectedEmployeeId.value;
     await adminService.downloadPayrollExport(
       Number(selectedYear.value),
       Number(selectedMonth.value),
@@ -60,24 +58,19 @@ const handleExport = async () => {
       userId ? selectedEmployeeName.value : undefined
     );
     toast.success(`Payroll exported for ${selectedMonthLabel.value} ${selectedYear.value}`);
-  } catch {
-    toast.error("Failed to generate export");
-  } finally {
-    exporting.value = false;
-  }
-};
+  },
+  { errorToast: true, errorFallback: "Failed to generate export" }
+);
 
-onMounted(async () => {
-  loading.value = true;
-  try {
+const { execute: loadEmployees, loading } = useApiCall(
+  async () => {
     // Admins don't track time; disabled employees stay listed for past months.
     employees.value = await adminService.getEmployees("Employee");
-  } catch {
-    toast.error("Failed to load employees");
-  } finally {
-    loading.value = false;
-  }
-});
+  },
+  { errorToast: true, errorFallback: "Failed to load employees" }
+);
+
+onMounted(loadEmployees);
 </script>
 
 <template>

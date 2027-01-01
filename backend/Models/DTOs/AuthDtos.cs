@@ -36,11 +36,15 @@ public class UpdateProfileDto
 {
     [Required(ErrorMessage = "Full name is required")]
     [StringLength(100, MinimumLength = 3, ErrorMessage = "Full name must be between 3 and 100 characters")]
+    [SingleLine(ErrorMessage = "Full name can't contain line breaks or tabs")]
     public string FullName { get; set; } = string.Empty;
 
     [Required(ErrorMessage = "Email is required")]
     [EmailAddress(ErrorMessage = "Invalid email address")]
     public string Email { get; set; } = string.Empty;
+
+    /// <summary>Only needed when the email address changes.</summary>
+    public string? CurrentPassword { get; set; }
 }
 
 public class ChangePasswordDto
@@ -61,6 +65,7 @@ public class SetupDto
 {
     [Required(ErrorMessage = "Full name is required")]
     [StringLength(100, MinimumLength = 2, ErrorMessage = "Full name must be between 2 and 100 characters")]
+    [SingleLine(ErrorMessage = "Full name can't contain line breaks or tabs")]
     public string FullName { get; set; } = string.Empty;
 
     [Required(ErrorMessage = "Email is required")]

@@ -1,0 +1,11 @@
+# The actions in the workflows are pinned to a commit, so somebody has to move them along.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    target-branch: staging
+    schedule:
+      interval: monthly
+    groups:
+      actions:
+        patterns: ["*"]

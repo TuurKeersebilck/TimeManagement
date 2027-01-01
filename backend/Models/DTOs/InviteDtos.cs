@@ -17,6 +17,7 @@ public class AcceptInviteDto
 
     [Required]
     [StringLength(100, MinimumLength = 2)]
+    [SingleLine(ErrorMessage = "Full name can't contain line breaks or tabs")]
     public string FullName { get; set; } = string.Empty;
 
     [Required]

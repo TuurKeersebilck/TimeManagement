@@ -7,6 +7,7 @@ import { useAppToast } from "@/composables/useAppToast";
 import { Button } from "@/components/ui/button";
 import TeamYearCalendarOverlay from "@/components/TeamYearCalendarOverlay.vue";
 import { ChevronLeftIcon, ChevronRightIcon, XIcon, Maximize2Icon } from "lucide-vue-next";
+import { buildMonthGrid } from "@/lib/dates";
 
 const toast = useAppToast();
 
@@ -37,47 +38,9 @@ const nextMonth = () => {
 
 const goToday = () => { currentMonth.value = new Date(); };
 
-interface CalDay {
-  iso: string;
-  day: number;
-  isCurrentMonth: boolean;
-  isToday: boolean;
-}
-
-const toIso = (d: Date) => {
-  const y = d.getFullYear();
-  const m = String(d.getMonth() + 1).padStart(2, "0");
-  const day = String(d.getDate()).padStart(2, "0");
-  return `${y}-${m}-${day}`;
-};
-
-const todayIso = toIso(new Date());
-
-const calendarDays = computed<CalDay[]>(() => {
-  const year = currentMonth.value.getFullYear();
-  const month = currentMonth.value.getMonth();
-  const firstDay = new Date(year, month, 1);
-  const lastDay = new Date(year, month + 1, 0);
-  const startDow = (firstDay.getDay() + 6) % 7;
-  const days: CalDay[] = [];
-
-  for (let i = startDow - 1; i >= 0; i--) {
-    const d = new Date(year, month, -i);
-    days.push({ iso: toIso(d), day: d.getDate(), isCurrentMonth: false, isToday: false });
-  }
-  for (let n = 1; n <= lastDay.getDate(); n++) {
-    const d = new Date(year, month, n);
-    const iso = toIso(d);
-    days.push({ iso, day: n, isCurrentMonth: true, isToday: iso === todayIso });
-  }
-  const remaining = 42 - days.length;
-  for (let n = 1; n <= remaining; n++) {
-    const d = new Date(year, month + 1, n);
-    days.push({ iso: toIso(d), day: d.getDate(), isCurrentMonth: false, isToday: false });
-  }
-
-  return days;
-});
+const calendarDays = computed(() =>
+  buildMonthGrid(currentMonth.value.getFullYear(), currentMonth.value.getMonth())
+);
 
 const vacationsByDate = computed(() => {
   const map = new Map<string, TeamVacationDay[]>();

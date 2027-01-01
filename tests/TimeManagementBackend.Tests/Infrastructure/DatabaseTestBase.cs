@@ -66,9 +66,25 @@ public abstract class DatabaseTestBase(PostgresFixture fixture) : IAsyncLifetime
         return provider.GetRequiredService<UserManager<User>>();
     }
 
+    /// <summary>Waits until that many queries on this test's database are waiting for a row lock.</summary>
+    protected async Task WaitForBlockedQueriesAsync(int count)
+    {
+        var context = NewContext();
+        for (var attempt = 0; attempt < 100; attempt++)
+        {
+            var waiting = await context.Database.SqlQuery<int>(
+                $"""SELECT count(*)::int AS "Value" FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'""")
+                .SingleAsync();
+            if (waiting >= count) return;
+            await Task.Delay(50);
+        }
+        Assert.Fail($"Expected {count} queries to be waiting for the row lock.");
+    }
+
     public async Task DisposeAsync()
     {
         foreach (var context in _contexts) await context.DisposeAsync();
         foreach (var provider in _providers) await provider.DisposeAsync();
+        await fixture.DropDatabaseAsync(_connectionString);
     }
 }

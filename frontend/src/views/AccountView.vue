@@ -21,7 +21,7 @@ const { confirm } = useConfirmDialog();
 const toast = useAppToast();
 
 const router = useRouter();
-const { currentUser, fetchUser } = useAuth();
+const { currentUser, fetchUser, clearUser } = useAuth();
 
 // ─── Profile ──────────────────────────────────────────────────────────────────
 
@@ -38,7 +38,16 @@ watch(
 );
 
 const emailValid = computed(() => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(profile.value.email));
-const profileCanSubmit = computed(() => profile.value.fullName.trim() && emailValid.value);
+const emailChanged = computed(
+  () => !!currentUser.value && profile.value.email.toLowerCase() !== currentUser.value.email.toLowerCase()
+);
+// The field disappears when the old address is back, so what was typed in it shouldn't stay behind.
+watch(emailChanged, (changed) => {
+  if (!changed) profile.value.currentPassword = undefined;
+});
+const profileCanSubmit = computed(
+  () => profile.value.fullName.trim() && emailValid.value && (!emailChanged.value || profile.value.currentPassword)
+);
 
 const {
   execute: saveProfile,
@@ -100,6 +109,7 @@ const {
   successMessage: "Password changed — please sign in again",
   errorToast: true,
   onSuccess: () => {
+    clearUser(); // or the next person to sign in in this tab sees this account until a reload
     authService.clearSession();
     router.push("/login");
   },
@@ -288,6 +298,20 @@ function webcalUrl(feedUrl: string) {
             :class="profile.email && !emailValid ? 'border-destructive focus-visible:ring-destructive' : ''"
           />
           <p v-if="profile.email && !emailValid" class="text-xs text-destructive">Enter a valid email address</p>
+        </div>
+
+        <!-- Password, only to change the email address -->
+        <div v-if="emailChanged" class="space-y-1.5">
+          <Label for="profile-password">Current password</Label>
+          <Input
+            id="profile-password"
+            v-model="profile.currentPassword"
+            type="password"
+            autocomplete="current-password"
+          />
+          <p class="text-xs text-slate-500 dark:text-slate-400">
+            Needed to change your email address. You'll be signed out on your other devices.
+          </p>
         </div>
 
         <Button class="w-full" :disabled="profileSaving || !profileCanSubmit" @click="saveProfile">

@@ -87,6 +87,70 @@ public class AdminServiceTests(PostgresFixture fixture) : DatabaseTestBase(fixtu
     }
 
     [Fact]
+    public async Task DaySummaries_DeductNoMinimumBreakOnAHalfDayOfLeave()
+    {
+        var emma = await ArrangeMondayOnlyEmployeeAsync();
+        var bram = Db.AddUser("Bram Employee");
+        Db.AddConfiguration(minimumBreakMinutes: 30);
+        var type = Db.AddVacationType("Annual Leave");
+        await Db.SaveChangesAsync();
+        Db.AddVacationDay(emma.Id, type, Monday, 0.5m);
+        Db.AddClosedSession(emma.Id, Monday, TimeSpan.FromHours(9), TimeSpan.FromHours(13));
+        Db.AddClosedSession(emma.Id, Monday.AddDays(1), TimeSpan.FromHours(9), TimeSpan.FromHours(13));
+        Db.AddClosedSession(bram.Id, Monday, TimeSpan.FromHours(9), TimeSpan.FromHours(13));
+        await Db.SaveChangesAsync();
+
+        var summaries = (await NewService().GetAllDaySummariesAsync()).ToDictionary(s => (s.UserId, s.Date));
+
+        Assert.Equal(4.0, summaries[(emma.Id, Monday)].TotalHours, 3);
+        Assert.Null(summaries[(emma.Id, Monday)].BreakAutoDeductedMinutes);
+        // Only that employee, only that day.
+        Assert.Equal(30, summaries[(emma.Id, Monday.AddDays(1))].BreakAutoDeductedMinutes);
+        Assert.Equal(30, summaries[(bram.Id, Monday)].BreakAutoDeductedMinutes);
+    }
+
+    [Fact]
+    public async Task TimeLogsWeeklyHoursAndPayroll_DeductNoMinimumBreakInTheWeekend()
+    {
+        var user = await ArrangeMondayOnlyEmployeeAsync();
+        Db.AddConfiguration(minimumBreakMinutes: 30);
+        var saturday = Monday.AddDays(5);
+        Db.AddClosedSession(user.Id, saturday, TimeSpan.FromHours(10), TimeSpan.FromHours(12));
+        // The weekly hours only look at recent weeks, so this one is relative to now.
+        var (weekStart, _) = TimeCalculationHelper.GetCurrentWeekBounds();
+        Db.AddClosedSession(user.Id, weekStart.AddDays(-2), TimeSpan.FromHours(10), TimeSpan.FromHours(12));
+        await Db.SaveChangesAsync();
+
+        var summary = (await NewService().GetAllDaySummariesAsync()).Single(s => s.Date == saturday);
+        var lastWeek = (await NewService().GetEmployeeWeeklySummaryAsync(user.Id, 2))
+            .Single(w => w.WeekStart == weekStart.AddDays(-7).ToString("yyyy-MM-dd"));
+
+        Assert.Equal(2.0, summary.TotalHours, 3);
+        Assert.Null(summary.BreakAutoDeductedMinutes);
+        Assert.Equal(2m, lastWeek.HoursLogged);
+        Assert.Contains("2026-03-07;Saturday;Emma Employee;2;2;;;No", Lines(await NewService().GeneratePayrollCsvAsync(2026, 3)));
+    }
+
+    [Fact]
+    public async Task WeeklyHours_DeductNoMinimumBreakOnAHalfDayOfLeave()
+    {
+        var user = await ArrangeMondayOnlyEmployeeAsync();
+        Db.AddConfiguration(minimumBreakMinutes: 30);
+        var type = Db.AddVacationType("Annual Leave");
+        await Db.SaveChangesAsync();
+        var (weekStart, _) = TimeCalculationHelper.GetCurrentWeekBounds();
+        Db.AddVacationDay(user.Id, type, weekStart, 0.5m);
+        Db.AddClosedSession(user.Id, weekStart, TimeSpan.FromHours(9), TimeSpan.FromHours(13));
+        await Db.SaveChangesAsync();
+
+        var employee = Assert.Single(await NewService().GetEmployeesAsync(UserRole.Employee));
+        var thisWeek = (await NewService().GetEmployeeWeeklySummaryAsync(user.Id, 1)).Single();
+
+        Assert.Equal(4m, employee.WeeklyHoursLogged);
+        Assert.Equal(4m, thisWeek.HoursLogged);
+    }
+
+    [Fact]
     public async Task DaySummaries_LeaveOutAdmins()
     {
         // Admins don't log hours; a stray session (e.g. from before a role change) must not
@@ -204,7 +268,11 @@ public class AdminServiceTests(PostgresFixture fixture) : DatabaseTestBase(fixtu
         var user = await ArrangeMondayOnlyEmployeeAsync();
 
         await NewService().DisableEmployeeAsync(user.Id);
-        Assert.True((await NewContext().Users.SingleAsync(u => u.Id == user.Id)).IsDisabled);
+        var disabled = await NewContext().Users.SingleAsync(u => u.Id == user.Id);
+        Assert.True(disabled.IsDisabled);
+        // Sessions check this stamp, so enabling the account again doesn't bring old ones back.
+        Assert.NotEqual(user.SecurityStamp, disabled.SecurityStamp);
+        Assert.NotEqual(user.ConcurrencyStamp, disabled.ConcurrencyStamp);
 
         await NewService().EnableEmployeeAsync(user.Id);
         Assert.False((await NewContext().Users.SingleAsync(u => u.Id == user.Id)).IsDisabled);
@@ -262,6 +330,24 @@ public class AdminServiceTests(PostgresFixture fixture) : DatabaseTestBase(fixtu
         Assert.Empty(await context.WorkdayTargets.Where(t => t.UserId != null).ToListAsync());
         // The shared global schedule must survive deleting an employee.
         Assert.Equal(7, await context.WorkdayTargets.CountAsync(t => t.UserId == null));
+    }
+
+    [Fact]
+    public async Task Delete_KeepsAllHoursWhenTheAccountItselfCannotBeDeleted()
+    {
+        var user = Db.AddUser(isDisabled: true);
+        await Db.SaveChangesAsync();
+        Db.AddClosedSession(user.Id, Monday, TimeSpan.FromHours(9), TimeSpan.FromHours(17));
+        await Db.SaveChangesAsync();
+        // Zero deleted rows is what Identity sees when the account was changed in the meantime.
+        await Db.Database.ExecuteSqlRawAsync("""
+            CREATE FUNCTION keep_user() RETURNS trigger AS $$ BEGIN RETURN NULL; END $$ LANGUAGE plpgsql;
+            CREATE TRIGGER keep_user BEFORE DELETE ON "AspNetUsers" FOR EACH ROW EXECUTE FUNCTION keep_user();
+            """);
+
+        await Assert.ThrowsAsync<ValidationException>(() => NewService().DeleteEmployeeAsync(user.Id));
+
+        Assert.Single(await NewContext().WorkSessions.ToListAsync());
     }
 
     // ── Vacation types ────────────────────────────────────────────────────────
@@ -669,6 +755,20 @@ public class AdminServiceTests(PostgresFixture fixture) : DatabaseTestBase(fixtu
     }
 
     [Fact]
+    public async Task Payroll_DeductsNoMinimumBreakOnAHalfDayOfLeave()
+    {
+        var user = await ArrangeMondayOnlyEmployeeAsync();
+        Db.AddConfiguration(minimumBreakMinutes: 30);
+        var type = Db.AddVacationType("Annual Leave");
+        await Db.SaveChangesAsync();
+        Db.AddVacationDay(user.Id, type, Monday, 0.5m);
+        Db.AddClosedSession(user.Id, Monday, TimeSpan.FromHours(9), TimeSpan.FromHours(13));
+        await Db.SaveChangesAsync();
+
+        Assert.Equal("2026-03-02;Monday;Emma Employee;4;0;Annual Leave;0.5;No", await MondayRowAsync());
+    }
+
+    [Fact]
     public async Task Payroll_MarksWorkFromHomeDays()
     {
         var user = await ArrangeMondayOnlyEmployeeAsync();
@@ -849,6 +949,84 @@ public class AdminServiceTests(PostgresFixture fixture) : DatabaseTestBase(fixtu
         await Db.SaveChangesAsync();
 
         Assert.Contains($"'{typeName}", await MondayRowAsync());
+    }
+
+    [Fact]
+    public async Task Payroll_WholeFileStaysTheSameToTheByte()
+    {
+        // One employee per kind of row, so any change to the file shows up here as a diff.
+        Db.AddConfiguration(minimumBreakMinutes: 30);
+        await Db.SaveChangesAsync();
+        await Db.SetGlobalScheduleAsync((DayOfWeek.Monday, 8m), (DayOfWeek.Tuesday, 7.6m));
+        var annual = Db.AddVacationType("Annual; Leave");
+        var sick = Db.AddVacationType("=Sick");
+        var jane = Db.AddUser("Doe; Jane");
+        var bram = Db.AddUser("Bram \"B\" Late");
+        var gone = Db.AddUser("Gone Employee", isDisabled: true);
+        Db.AddUser("Never Logged");
+        Db.AddUser("Ann Admin", UserRole.Admin);
+        await Db.SaveChangesAsync();
+        await EmployedSinceFebruaryAsync(jane);
+
+        DateOnly March(int day) => new(2026, 3, day);
+        static TimeSpan At(int hour, int minute = 0) => new(hour, minute, 0);
+        Db.AddClosedSession(jane.Id, March(2), At(8), At(17, 10), (At(12), At(12, 30)));   // 8h40: overtime
+        Db.AddClosedSession(jane.Id, March(3), At(9), At(12));                             // split day, no break
+        Db.AddClosedSession(jane.Id, March(3), At(13), At(16, 20));
+        Db.AddClosedSession(jane.Id, March(4), At(10), At(12));                            // not a working day
+        Db.WorkDays.Add(new WorkDay { UserId = jane.Id, Date = March(2), WorkedFromHome = true });
+        Db.AddVacationDay(jane.Id, annual, March(9), 1.0m);
+        Db.AddVacationDay(jane.Id, sick, March(10), 0.5m);                                 // half day, half worked
+        Db.AddClosedSession(jane.Id, March(10), At(9), At(13, 30), (At(11), At(11, 30)));
+        Db.AddHoliday(March(16), "Founders' Day, observed");
+        Db.AddHoliday(March(17), "Working Holiday", isWorkingDay: true);
+        Db.AddHoliday(March(23), "Worked Holiday");
+        Db.AddClosedSession(jane.Id, March(23), At(9), At(11));
+        Db.AddOpenSession(jane.Id, March(24), At(9));
+        Db.AddAdjustment(jane.Id, March(5), 1.25m);
+        Db.AddClosedSession(bram.Id, March(17), At(8), At(16, 6), (At(12), At(12, 30)));   // starts mid-month
+        Db.AddClosedSession(gone.Id, March(2), At(9), At(17));
+        var settlement = Db.AddSettlement(jane.Id, 2026, 3, netBalanceHours: 2m);
+        settlement.Outcome = SettlementOutcome.Paid;
+        settlement.PaidOutHours = 1.5m;
+        settlement.Notes = "-paid \"early\"; see mail";
+        Db.AddSettlement(bram.Id, 2026, 3, SettlementStatus.PendingReview).Notes = "not confirmed";
+        await Db.SaveChangesAsync();
+
+        var csv = await NewService().GeneratePayrollCsvAsync(2026, 3);
+
+        Assert.Equal("""
+            Date;Day;Employee;Hours Worked;Overtime;Leave Type;Leave Days;WFH
+            2026-03-02;Monday;"Doe; Jane";8.67;0.67;;;Yes
+            2026-03-02;Monday;Gone Employee;7.5;-0.5;;;No
+            2026-03-03;Tuesday;"Doe; Jane";5.83;-1.77;;;No
+            2026-03-04;Wednesday;"Doe; Jane";1.5;1.5;;;No
+            2026-03-09;Monday;"Doe; Jane";0;0;"Annual; Leave";1;
+            2026-03-10;Tuesday;"Doe; Jane";4;0.2;'=Sick;0.5;No
+            2026-03-16;Monday;"Bram ""B"" Late";0;0;"Holiday: Founders' Day, observed";;
+            2026-03-16;Monday;"Doe; Jane";0;0;"Holiday: Founders' Day, observed";;
+            2026-03-16;Monday;Gone Employee;0;0;"Holiday: Founders' Day, observed";;
+            2026-03-16;Monday;Never Logged;0;0;"Holiday: Founders' Day, observed";;
+            2026-03-17;Tuesday;"Bram ""B"" Late";7.6;0;;;No
+            2026-03-17;Tuesday;"Doe; Jane";0;-7.6;Missing Log;;
+            2026-03-23;Monday;"Bram ""B"" Late";0;0;Holiday: Worked Holiday;;
+            2026-03-23;Monday;"Doe; Jane";1.5;1.5;Holiday: Worked Holiday;;No
+            2026-03-23;Monday;Gone Employee;0;0;Holiday: Worked Holiday;;
+            2026-03-23;Monday;Never Logged;0;0;Holiday: Worked Holiday;;
+            2026-03-24;Tuesday;"Bram ""B"" Late";0;-7.6;Missing Log;;
+            2026-03-24;Tuesday;"Doe; Jane";0;0;;;
+            2026-03-30;Monday;"Bram ""B"" Late";0;-8;Missing Log;;
+            2026-03-30;Monday;"Doe; Jane";0;-8;Missing Log;;
+            2026-03-31;Tuesday;"Bram ""B"" Late";0;-7.6;Missing Log;;
+            2026-03-31;Tuesday;"Doe; Jane";0;-7.6;Missing Log;;
+
+            Employee;Total Hours Worked;Total Overtime;Adjustments;Flex Balance;Approved Overtime (settlement);Outcome;Notes
+            "Bram ""B"" Late";7.6;-23.2;0;-23.2;;;
+            "Doe; Jane";21.5;-21.1;1.25;-19.85;1.5;Paid;"'-paid ""early""; see mail"
+            Gone Employee;7.5;-0.5;0;-0.5;;;
+            Never Logged;0;0;0;0;;;
+
+            """.ReplaceLineEndings(), csv);
     }
 
     [Fact]

@@ -74,6 +74,10 @@ export interface OvertimeResultDto {
   month: number;
   perDay: PerDayOvertimeDto[];
   runningBalanceHours: number;
+  /** Manual corrections and settlement carry-overs that are part of the balance. */
+  adjustments: Array<{ date: string; hours: number; reason: string }>;
+  /** The balance the month was settled with, or null while it isn't confirmed. */
+  settledBalanceHours: number | null;
   complianceFlags: Array<{
     date: string;
     type: "DailyOvertime" | "WeeklyOvertime";
@@ -89,7 +93,6 @@ export type ClockAction = "ClockIn" | "ClockOut" | "BreakStart" | "BreakEnd";
 export interface ClockInPayload {
   recordedAt?: string; // UTC ISO — optional, server falls back to its own stamp
   workedFromHome?: boolean;
-  timeZoneId?: string;
 }
 
 export interface ClockOutPayload {
@@ -125,7 +128,6 @@ export const workSessionService = {
     const payload: ClockInPayload = {
       recordedAt: recordedAt(offsetMinutes),
       workedFromHome,
-      timeZoneId: Intl.DateTimeFormat().resolvedOptions().timeZone,
     };
     return api.post("/worksessions/clock-in", payload).then((r) => r.data);
   },

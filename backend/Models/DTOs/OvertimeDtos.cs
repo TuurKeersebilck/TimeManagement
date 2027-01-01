@@ -19,7 +19,7 @@ public class PerDayOvertimeDto
     /// </summary>
     public bool IsProvisional { get; set; }
 
-    /// <summary>Minutes auto-deducted from WorkedHours because no break was logged this day. Null = no deduction applied.</summary>
+    /// <summary>Minutes auto-deducted from WorkedHours because the logged breaks were below the daily minimum. Null = no deduction applied.</summary>
     public int? BreakAutoDeductedMinutes { get; set; }
 }
 
@@ -41,6 +41,14 @@ public class ComplianceFlagDto
     public decimal Threshold { get; set; }
 }
 
+/// <summary>A manual correction or settlement carry-over that is part of a month's balance.</summary>
+public class BalanceAdjustmentDto
+{
+    public DateOnly Date { get; set; }
+    public decimal Hours { get; set; }
+    public string Reason { get; set; } = string.Empty;
+}
+
 public class OvertimeResultDto
 {
     public int Year { get; set; }
@@ -49,6 +57,15 @@ public class OvertimeResultDto
 
     /// <summary>Σ FlexDelta over all included days + TimeBankAdjustment.Hours for this month.</summary>
     public decimal RunningBalanceHours { get; set; }
+
+    /// <summary>What was added to or taken from the balance besides the days themselves.</summary>
+    public List<BalanceAdjustmentDto> Adjustments { get; set; } = [];
+
+    /// <summary>
+    /// The balance the month was settled with, or null while it isn't confirmed. It can differ from
+    /// <see cref="RunningBalanceHours"/>, which always follows the current hours and rules.
+    /// </summary>
+    public decimal? SettledBalanceHours { get; set; }
 
     public List<ComplianceFlagDto> ComplianceFlags { get; set; } = [];
 }

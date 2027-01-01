@@ -7,6 +7,10 @@ public class MonthlySettlementDto
     public int Id { get; set; }
     public string UserId { get; set; } = string.Empty;
     public string EmployeeName { get; set; } = string.Empty;
+
+    /// <summary>The account is disabled, so normally there is no next month to carry hours to.</summary>
+    public bool EmployeeIsDisabled { get; set; }
+
     public int Year { get; set; }
     public int Month { get; set; }
     public decimal NetBalanceHours { get; set; }
@@ -33,6 +37,10 @@ public class ConfirmSettlementDto
 {
     public decimal PaidOutHours { get; set; }
     public decimal CarryForwardHours { get; set; }
+
+    /// <summary>The balance the admin saw. If the month has another balance by now, nothing is confirmed.</summary>
+    public decimal? BalanceHours { get; set; }
+
     public string? Notes { get; set; }
 }
 

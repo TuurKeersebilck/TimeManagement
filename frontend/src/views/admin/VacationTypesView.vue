@@ -2,6 +2,7 @@
 import { ref, computed, onMounted } from "vue";
 import { vacationTypeService, type VacationType } from "../../services/vacationTypeService";
 import { useAppToast } from "@/composables/useAppToast";
+import { useApiCall } from "@/composables/useApiCall";
 import { useConfirmDialog } from "@/composables/useConfirmDialog";
 import {
   Dialog,
@@ -20,12 +21,10 @@ const toast = useAppToast();
 const { confirm } = useConfirmDialog();
 
 const types = ref<VacationType[]>([]);
-const loading = ref(false);
 
 // ─── Form dialog ──────────────────────────────────────────────────────────────
 
 const dialogVisible = ref(false);
-const saving = ref(false);
 const editingId = ref<number | null>(null);
 
 const emptyForm = () => ({
@@ -58,10 +57,9 @@ const openEdit = (type: VacationType) => {
   dialogVisible.value = true;
 };
 
-const saveType = async () => {
-  if (!form.value.name.trim()) return;
-  saving.value = true;
-  try {
+const { execute: saveType, loading: saving } = useApiCall(
+  async () => {
+    if (!form.value.name.trim()) return;
     const payload = {
       name: form.value.name.trim(),
       description: form.value.description.trim() || undefined,
@@ -81,12 +79,9 @@ const saveType = async () => {
       toast.success("Vacation type added");
     }
     dialogVisible.value = false;
-  } catch {
-    toast.error("Failed to save vacation type");
-  } finally {
-    saving.value = false;
-  }
-};
+  },
+  { errorToast: true, errorFallback: "Failed to save vacation type" }
+);
 
 // ─── Delete ───────────────────────────────────────────────────────────────────
 
@@ -113,16 +108,14 @@ const deleteType = (type: VacationType) => {
 
 // ─── Mount ────────────────────────────────────────────────────────────────────
 
-onMounted(async () => {
-  loading.value = true;
-  try {
+const { execute: loadTypes, loading } = useApiCall(
+  async () => {
     types.value = await vacationTypeService.getAll();
-  } catch {
-    toast.error("Failed to load vacation types");
-  } finally {
-    loading.value = false;
-  }
-});
+  },
+  { errorToast: true, errorFallback: "Failed to load vacation types" }
+);
+
+onMounted(loadTypes);
 </script>
 
 <template>

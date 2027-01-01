@@ -119,10 +119,10 @@ public class OvertimeCalculationServiceTests(PostgresFixture fixture) : Database
     }
 
     [Fact]
-    public async Task ABreakThatWasLogged_SuppressesTheAutomaticDeduction()
+    public async Task ABreakShorterThanTheMinimum_IsToppedUp()
     {
-        // Even a 5 minute logged break counts as "a break was recorded", so the full
-        // 30 minute minimum must not be deducted on top of it.
+        // Only an adjustment or admin edit can save one this short. It must not count for more
+        // hours than a day without any break (#381).
         var user = await ArrangeMondayOnlyScheduleAsync(minimumBreakMinutes: 30);
         Db.AddClosedSession(user.Id, Monday, TimeSpan.FromHours(9), TimeSpan.FromHours(17),
             aBreak: (new TimeSpan(12, 0, 0), new TimeSpan(12, 5, 0)));
@@ -130,8 +130,52 @@ public class OvertimeCalculationServiceTests(PostgresFixture fixture) : Database
 
         var day = Day(await NewService().CalculateAsync(user.Id, 2026, 3), Monday);
 
-        Assert.Equal(7.92m, day.WorkedHours); // 8h - 5min
-        Assert.Null(day.BreakAutoDeductedMinutes);
+        Assert.Equal(7.5m, day.WorkedHours); // 8h - 30min
+        Assert.Equal(25, day.BreakAutoDeductedMinutes);
+    }
+
+    [Fact]
+    public async Task AHalfDayOfLeave_HasNoMinimumBreak()
+    {
+        // Half a day of work needs no break, and the app refuses to log one on such a day.
+        var user = await ArrangeMondayOnlyScheduleAsync(minimumBreakMinutes: 30);
+        var type = Db.AddVacationType("Annual Leave");
+        await Db.SaveChangesAsync();
+        Db.AddVacationDay(user.Id, type, Monday, 0.5m);
+        Db.AddClosedSession(user.Id, Monday, TimeSpan.FromHours(9), TimeSpan.FromHours(13));
+        Db.AddClosedSession(user.Id, NextMonday, TimeSpan.FromHours(9), TimeSpan.FromHours(17));
+        await Db.SaveChangesAsync();
+
+        var result = await NewService().CalculateAsync(user.Id, 2026, 3);
+
+        var half = Day(result, Monday);
+        Assert.Equal(4m, half.WorkedHours);
+        Assert.Equal(0m, half.FlexDelta); // exactly the half target
+        Assert.Null(half.BreakAutoDeductedMinutes);
+        Assert.Equal(30, Day(result, NextMonday).BreakAutoDeductedMinutes); // a normal day keeps it
+    }
+
+    [Fact]
+    public async Task TheWeekend_HasNoMinimumBreak_ButALoggedBreakStillCounts()
+    {
+        var user = await ArrangeMondayOnlyScheduleAsync(minimumBreakMinutes: 30);
+        var saturday = Monday.AddDays(5);
+        Db.AddClosedSession(user.Id, saturday.AddDays(-1), TimeSpan.FromHours(10), TimeSpan.FromHours(12));
+        Db.AddClosedSession(user.Id, saturday, TimeSpan.FromHours(10), TimeSpan.FromHours(12));
+        Db.AddClosedSession(user.Id, saturday.AddDays(1), TimeSpan.FromHours(10), TimeSpan.FromHours(14),
+            aBreak: (TimeSpan.FromHours(12), new TimeSpan(12, 10, 0)));
+        await Db.SaveChangesAsync();
+
+        var result = await NewService().CalculateAsync(user.Id, 2026, 3);
+
+        Assert.Equal(1.5m, Day(result, saturday.AddDays(-1)).WorkedHours); // Friday
+        var worked = Day(result, saturday);
+        Assert.Equal(2m, worked.WorkedHours);
+        Assert.Equal(2m, worked.FlexDelta); // all of it is overtime
+        Assert.Null(worked.BreakAutoDeductedMinutes);
+        var sunday = Day(result, saturday.AddDays(1));
+        Assert.Equal(3.83m, sunday.WorkedHours); // only the 10 minutes that were taken
+        Assert.Null(sunday.BreakAutoDeductedMinutes);
     }
 
     [Fact]
@@ -397,6 +441,43 @@ public class OvertimeCalculationServiceTests(PostgresFixture fixture) : Database
         var result = await NewService().CalculateAsync(user.Id, 2026, 3);
 
         Assert.Equal(-32m, result.RunningBalanceHours);
+    }
+
+    [Fact]
+    public async Task AdjustmentsAreListedWithTheirReason_SoTheBalanceCanBeExplained()
+    {
+        var user = await ArrangeMondayOnlyScheduleAsync();
+        var colleague = Db.AddUser("Bram Employee");
+        await Db.SaveChangesAsync();
+        Db.AddClosedSession(user.Id, Monday, TimeSpan.FromHours(9), TimeSpan.FromHours(17));
+        Db.AddAdjustment(user.Id, NextMonday, -0.5m, "correction");
+        Db.AddAdjustment(user.Id, Monday, 2.5m, "carry-over");
+        Db.AddAdjustment(user.Id, new DateOnly(2026, 4, 1), 10m, "another month");
+        Db.AddAdjustment(colleague.Id, Monday, 7m, "somebody else's");
+        await Db.SaveChangesAsync();
+
+        var result = await NewService().CalculateAsync(user.Id, 2026, 3);
+
+        Assert.Equal([(Monday, 2.5m, "carry-over"), (NextMonday, -0.5m, "correction")],
+            result.Adjustments.Select(a => (a.Date, a.Hours, a.Reason)));
+        Assert.Equal(result.RunningBalanceHours, result.PerDay.Sum(d => d.FlexDelta) + result.Adjustments.Sum(a => a.Hours));
+    }
+
+    [Theory]
+    [InlineData(SettlementStatus.Settled, -30.5)]
+    [InlineData(SettlementStatus.PendingReview, null)] // nothing decided yet
+    public async Task SettledBalance_IsOnlyThereForAConfirmedMonth(SettlementStatus status, double? expected)
+    {
+        var user = await ArrangeMondayOnlyScheduleAsync();
+        Db.AddClosedSession(user.Id, Monday, TimeSpan.FromHours(9), TimeSpan.FromHours(17));
+        Db.AddSettlement(user.Id, 2026, 3, status, netBalanceHours: -30.5m);
+        Db.AddSettlement(user.Id, 2026, 2, SettlementStatus.Settled, netBalanceHours: 1m);
+        await Db.SaveChangesAsync();
+
+        var result = await NewService().CalculateAsync(user.Id, 2026, 3);
+
+        Assert.Equal((decimal?)expected, result.SettledBalanceHours);
+        Assert.Equal(-32m, result.RunningBalanceHours); // stays live
     }
 
     // ── Compliance flags ──────────────────────────────────────────────────────

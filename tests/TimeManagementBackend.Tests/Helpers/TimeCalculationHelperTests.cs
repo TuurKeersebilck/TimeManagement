@@ -73,6 +73,18 @@ public class TimeCalculationHelperTests
         Assert.Equal(30, TimeCalculationHelper.ResolveMinimumBreakMinutes(null, config));
     }
 
+    [Theory]
+    [InlineData("2026-03-06", 0.0, 30)] // Friday
+    [InlineData("2026-03-06", 0.5, null)] // half a day of work needs no break
+    [InlineData("2026-03-06", 1.0, 30)]
+    [InlineData("2026-03-07", 0.0, null)] // Saturday: overtime, often just a few hours
+    [InlineData("2026-03-08", 0.0, null)] // Sunday
+    [InlineData("2026-03-09", 0.0, 30)] // Monday
+    public void MinimumBreakOnDay_IsNoneInTheWeekendOrOnAHalfDayOfLeave(string date, double leaveAmount, int? expected)
+    {
+        Assert.Equal(expected, TimeCalculationHelper.MinimumBreakOnDay(30, DateOnly.Parse(date), (decimal)leaveAmount));
+    }
+
     [Fact]
     public void ResolveMinimumBreakMinutes_IsNullWhenNeitherIsConfigured()
     {
@@ -209,24 +221,96 @@ public class TimeCalculationHelperTests
     }
 
     [Fact]
-    public void DayWorkedMinutes_ALoggedBreakInAnySession_SuppressesTheDeduction()
+    public void DayWorkedMinutes_AShortBreak_IsToppedUpToTheMinimum()
     {
-        var result = TimeCalculationHelper.CalculateDayWorkedMinutes(
-            [Session(8, 12), Session(13, 17, breakMinutesOfHour12: null), Session(9, 10, (0, 15))], 30);
+        var result = TimeCalculationHelper.CalculateDayWorkedMinutes([Session(8, 17, (0, 5))], 30);
 
+        Assert.Equal(9 * 60 - 30, result.WorkedMinutes); // the same as a day without any break
+        Assert.Equal(25, result.BreakAutoDeductedMinutes);
+    }
+
+    [Theory]
+    [InlineData(30)] // exactly the minimum
+    [InlineData(45)]
+    public void DayWorkedMinutes_ABreakOfAtLeastTheMinimum_IsDeductedAsLogged(int breakMinutes)
+    {
+        var result = TimeCalculationHelper.CalculateDayWorkedMinutes([Session(8, 17, (0, breakMinutes))], 30);
+
+        Assert.Equal(9 * 60 - breakMinutes, result.WorkedMinutes);
         Assert.Null(result.BreakAutoDeductedMinutes);
-        Assert.Equal(4 * 60 + 4 * 60 + 60 - 15, result.WorkedMinutes);
     }
 
     [Fact]
-    public void DayWorkedMinutes_ABreakInTheStillOpenSession_SuppressesTheDeduction()
+    public void DayWorkedMinutes_ShortBreaksInSeveralSessions_AddUpToTheDailyMinimum()
     {
-        var open = Session(13, 0, (0, 10), WorkSessionStatus.Open);
+        var result = TimeCalculationHelper.CalculateDayWorkedMinutes(
+            [Session(8, 13, (0, 15)), Session(12, 17, (30, 45))], 30);
 
-        var result = TimeCalculationHelper.CalculateDayWorkedMinutes([Session(8, 12), open], 30);
-
-        Assert.Equal(4 * 60, result.WorkedMinutes);
+        Assert.Equal(10 * 60 - 30, result.WorkedMinutes);
         Assert.Null(result.BreakAutoDeductedMinutes);
+    }
+
+    [Fact]
+    public void DayWorkedMinutes_ShortBreaksInSeveralSessions_BelowTheMinimum_AreToppedUpOnce()
+    {
+        var result = TimeCalculationHelper.CalculateDayWorkedMinutes(
+            [Session(8, 13, (0, 5)), Session(12, 17, (30, 40))], 30);
+
+        Assert.Equal(10 * 60 - 30, result.WorkedMinutes);
+        Assert.Equal(15, result.BreakAutoDeductedMinutes);
+    }
+
+    [Fact]
+    public void DayWorkedMinutes_WorkedLessThanTheMissingBreak_IsZeroNotNegative()
+    {
+        // 12:00 to 13:00 with a 50 minute break leaves 10 minutes, less than the 40 still missing.
+        var result = TimeCalculationHelper.CalculateDayWorkedMinutes([Session(12, 13, (0, 50))], 90);
+
+        Assert.Equal(0, result.WorkedMinutes);
+    }
+
+    [Fact]
+    public void DayWorkedMinutes_BreaksWithSeconds_AreAddedUpBeforeRounding()
+    {
+        // 15:30 + 14:30 is the full 30 minutes, and the live check when ending a break accepts it.
+        var session = Session(8, 17);
+        session.Breaks.Add(new BreakRecord { BreakStart = TestAt(10, 0), BreakEnd = TestAt(10, 15).AddSeconds(30) });
+        session.Breaks.Add(new BreakRecord { BreakStart = TestAt(12, 0), BreakEnd = TestAt(12, 14).AddSeconds(30) });
+
+        var result = TimeCalculationHelper.CalculateDayWorkedMinutes([session], 30);
+
+        Assert.Null(result.BreakAutoDeductedMinutes);
+    }
+
+    [Fact]
+    public void DayWorkedMinutes_ABreakInAnInvalidatedSession_DoesNotCount()
+    {
+        var result = TimeCalculationHelper.CalculateDayWorkedMinutes(
+            [Session(8, 12), Session(12, 17, (0, 30), WorkSessionStatus.Invalidated)], 30);
+
+        Assert.Equal(4 * 60 - 30, result.WorkedMinutes);
+        Assert.Equal(30, result.BreakAutoDeductedMinutes);
+    }
+
+    [Fact]
+    public void DayWorkedMinutes_NoMinimum_LeavesAShortBreakAlone()
+    {
+        var result = TimeCalculationHelper.CalculateDayWorkedMinutes([Session(8, 17, (0, 5))], null);
+
+        Assert.Equal(9 * 60 - 5, result.WorkedMinutes);
+        Assert.Null(result.BreakAutoDeductedMinutes);
+    }
+
+    [Fact]
+    public void DayWorkedMinutes_ABreakInTheStillOpenSession_CountsTowardTheMinimum()
+    {
+        var full = TimeCalculationHelper.CalculateDayWorkedMinutes(
+            [Session(8, 12), Session(12, 0, (0, 30), WorkSessionStatus.Open)], 30);
+        var partly = TimeCalculationHelper.CalculateDayWorkedMinutes(
+            [Session(8, 12), Session(12, 0, (0, 10), WorkSessionStatus.Open)], 30);
+
+        Assert.Equal((4 * 60, null), full);
+        Assert.Equal((4 * 60 - 20, 20), partly);
     }
 
     [Fact]

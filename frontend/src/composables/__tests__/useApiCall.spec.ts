@@ -87,6 +87,23 @@ describe("useApiCall", () => {
     expect(toast.error).toHaveBeenCalledWith("Something went wrong");
   });
 
+  it("uses the view's own text when the server gives no reason", async () => {
+    const { execute, error } = useApiCall(async () => {
+      throw new Error("boom");
+    }, { errorToast: true, errorFallback: "Failed to save" });
+
+    await execute();
+
+    expect(error.value).toBe("Failed to save");
+    expect(toast.error).toHaveBeenCalledWith("Failed to save");
+  });
+
+  it("passes its arguments on", async () => {
+    const { execute } = useApiCall(async (id: number, name: string) => `${id} ${name}`);
+
+    await expect(execute(3, "x")).resolves.toBe("3 x");
+  });
+
   it("runs the success callback before reporting success", async () => {
     const order: string[] = [];
     const { execute } = useApiCall(async () => "value", {

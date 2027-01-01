@@ -44,6 +44,16 @@ public class ExceptionHandlingMiddleware
             return context.Response.WriteAsync(blocked);
         }
 
+        // SettlementChangedException has a code so the frontend can load the new numbers.
+        if (exception is Exceptions.SettlementChangedException sce)
+        {
+            _logger.LogWarning("Settlement confirm refused: the balance changed in the meantime.");
+            context.Response.StatusCode = (int)HttpStatusCode.Conflict;
+            context.Response.ContentType = "application/json";
+            return context.Response.WriteAsync(JsonSerializer.Serialize(
+                new { code = "SETTLEMENT_CHANGED", message = sce.Message }, options));
+        }
+
         // BreakTooShortException gets a structured payload so the frontend can render a countdown.
         if (exception is Exceptions.BreakTooShortException bts)
         {
@@ -83,8 +93,10 @@ public class ExceptionHandlingMiddleware
                 message = ex.Message;
                 break;
             default:
-                _logger.LogError(exception, "Unhandled exception processing request {Method} {Path}",
-                    context.Request.Method, context.Request.Path);
+                // The route, not the address: that can hold a token (calendar feed).
+                _logger.LogError(exception, "Unhandled exception processing request {Method} {Route}",
+                    context.Request.Method,
+                    (context.GetEndpoint() as RouteEndpoint)?.RoutePattern.RawText ?? "(no route)");
                 statusCode = HttpStatusCode.InternalServerError;
                 message = "An unexpected error occurred.";
                 break;

@@ -119,7 +119,7 @@ public class VacationService(AppDbContext db, IMapper mapper) : IVacationService
         var isHoliday = await _db.PublicHolidays
             .AnyAsync(h => h.Date == dto.Date && !h.IsWorkingDay, ct);
         if (isHoliday)
-            throw new ArgumentException("Cannot plan vacation on a public holiday.");
+            throw new Exceptions.ValidationException("Cannot plan vacation on a public holiday.");
 
         await using var tx = await _db.Database.BeginTransactionAsync(ct);
 
@@ -203,6 +203,9 @@ public class VacationService(AppDbContext db, IMapper mapper) : IVacationService
         if (day.VacationType.IsAdminOnly && !asAdmin)
             throw AdminOnly(day.VacationType.Name);
 
+        if (!asAdmin && await SettlementLockHelper.IsMonthSettledAsync(_db, userId, day.Date, ct))
+            throw new ValidationException("This month has already been settled. Ask an admin to change your leave.");
+
         _db.VacationDays.Remove(day);
         await _db.SaveChangesAsync(ct);
     }
@@ -212,7 +215,7 @@ public class VacationService(AppDbContext db, IMapper mapper) : IVacationService
         ValidateAmount(dto.Amount);
 
         if (dto.EndDate < dto.StartDate)
-            throw new ArgumentException("End date must be on or after start date.");
+            throw new Exceptions.ValidationException("End date must be on or after start date.");
 
         await using var tx = await _db.Database.BeginTransactionAsync(ct);
 

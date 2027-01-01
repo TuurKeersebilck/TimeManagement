@@ -9,6 +9,7 @@ import {
   BarElement,
   CategoryScale,
   LinearScale,
+  LineController,
   LineElement,
   PointElement,
   type ChartData,
@@ -21,6 +22,8 @@ ChartJS.register(
   CategoryScale,
   LinearScale,
   BarElement,
+  // <Bar> only brings its own controller, the target line needs this one.
+  LineController,
   LineElement,
   PointElement,
   Title,

@@ -148,13 +148,27 @@ public class VacationServiceTests(PostgresFixture fixture) : DatabaseTestBase(fi
     }
 
     [Fact]
+    public async Task CreateRange_RefusesAnEndBeforeTheStart()
+    {
+        var (user, type) = await ArrangeAsync();
+
+        var ex = await Assert.ThrowsAsync<ValidationException>(() =>
+            NewService().CreateVacationRangeAsync(user.Id, new CreateVacationRangeDto
+            {
+                VacationTypeId = type.Id, StartDate = Monday, EndDate = Monday.AddDays(-1), Amount = 1.0m,
+            }));
+
+        Assert.Contains("End date", ex.Message);
+    }
+
+    [Fact]
     public async Task CreateDay_RefusesANonWorkingPublicHoliday()
     {
         var (user, type) = await ArrangeAsync();
         Db.AddHoliday(Monday, "Easter Monday");
         await Db.SaveChangesAsync();
 
-        var ex = await Assert.ThrowsAsync<ArgumentException>(() =>
+        var ex = await Assert.ThrowsAsync<ValidationException>(() =>
             NewService().CreateVacationDayAsync(user.Id, new CreateVacationDayDto
             {
                 VacationTypeId = type.Id, Date = Monday, Amount = 1.0m,
@@ -273,6 +287,28 @@ public class VacationServiceTests(PostgresFixture fixture) : DatabaseTestBase(fi
         Assert.Equal(1, await NewContext().VacationDays.CountAsync());
     }
 
+    [Fact]
+    public async Task DeleteDay_InASettledMonthIsForAdmins()
+    {
+        // The hours of that month were paid out with this day in them.
+        var (user, type) = await ArrangeAsync();
+        var created = await NewService().CreateVacationDayAsync(user.Id, new CreateVacationDayDto
+        {
+            VacationTypeId = type.Id, Date = Monday, Amount = 1.0m,
+        });
+        Db.AddSettlement(user.Id, Monday.Year, Monday.Month);
+        await Db.SaveChangesAsync();
+
+        var ex = await Assert.ThrowsAsync<ValidationException>(() =>
+            NewService().DeleteVacationDayAsync(user.Id, created.Id));
+
+        Assert.Contains("already been settled", ex.Message);
+        Assert.Equal(1, await NewContext().VacationDays.CountAsync());
+
+        await NewService().DeleteVacationDayAsync(user.Id, created.Id, asAdmin: true);
+        Assert.Empty(await NewContext().VacationDays.ToListAsync());
+    }
+
     // ── Booking a range ───────────────────────────────────────────────────────
 
     [Fact]
@@ -321,7 +357,7 @@ public class VacationServiceTests(PostgresFixture fixture) : DatabaseTestBase(fi
     {
         var (user, type) = await ArrangeAsync();
 
-        await Assert.ThrowsAsync<ArgumentException>(() =>
+        await Assert.ThrowsAsync<ValidationException>(() =>
             NewService().CreateVacationRangeAsync(user.Id, new CreateVacationRangeDto
             {
                 VacationTypeId = type.Id, StartDate = Tuesday, EndDate = Monday, Amount = 1.0m,

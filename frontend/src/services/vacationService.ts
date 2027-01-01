@@ -49,12 +49,6 @@ export interface TeamVacationDay {
   note?: string;
 }
 
-export interface VacationType {
-  id: number;
-  name: string;
-  color?: string;
-}
-
 export interface CreateVacationRangeDto {
   vacationTypeId: number;
   startDate: string;
@@ -117,11 +111,6 @@ export const vacationService = {
     month?: number;
   }): Promise<TeamVacationDay[]> {
     const res = await apiClient.get<TeamVacationDay[]>("/vacations/team", { params });
-    return res.data;
-  },
-
-  async getVacationTypes(): Promise<VacationType[]> {
-    const res = await apiClient.get<VacationType[]>("/vacations/types");
     return res.data;
   },
 

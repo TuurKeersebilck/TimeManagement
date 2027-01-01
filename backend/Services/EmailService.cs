@@ -22,7 +22,7 @@ public class EmailService(SmtpConfig config, ILogger<EmailService> logger) : IEm
             Text = $"""
                 <div style="font-family:sans-serif;max-width:480px;margin:0 auto">
                   <h2 style="color:#1e293b">Reset your password</h2>
-                  <p style="color:#475569">Hi {toName},</p>
+                  <p style="color:#475569">Hi {System.Net.WebUtility.HtmlEncode(toName)},</p>
                   <p style="color:#475569">
                     Click the button below to reset your password.
                     This link expires in <strong>1 hour</strong> and can only be used once.
@@ -48,10 +48,25 @@ public class EmailService(SmtpConfig config, ILogger<EmailService> logger) : IEm
         DateOnly date,
         string sessionsSummary,
         string reason,
-        string approveLink)
+        string reviewLink)
+    {
+        var message = BuildAdjustmentRequestMessage(
+            config.From, toEmail, toName, requesterName, date, sessionsSummary, reason, reviewLink);
+        await SendMessageAsync(message, $"adjustment-request to {toEmail}");
+    }
+
+    public static MimeMessage BuildAdjustmentRequestMessage(
+        string fromEmail,
+        string toEmail,
+        string toName,
+        string requesterName,
+        DateOnly date,
+        string sessionsSummary,
+        string reason,
+        string reviewLink)
     {
         var message = new MimeMessage();
-        message.From.Add(new MailboxAddress("Logr", config.From));
+        message.From.Add(new MailboxAddress("Logr", fromEmail));
         message.To.Add(new MailboxAddress(toName, toEmail));
         message.Subject = $"Time adjustment request from {requesterName} — {date:yyyy-MM-dd}";
 
@@ -60,21 +75,21 @@ public class EmailService(SmtpConfig config, ILogger<EmailService> logger) : IEm
             Text = $"""
                 <div style="font-family:sans-serif;max-width:520px;margin:0 auto">
                   <h2 style="color:#1e293b">Time Adjustment Request</h2>
-                  <p style="color:#475569"><strong>{requesterName}</strong> has requested a time adjustment for <strong>{date:dddd, MMMM d yyyy}</strong>.</p>
+                  <p style="color:#475569"><strong>{System.Net.WebUtility.HtmlEncode(requesterName)}</strong> has requested a time adjustment for <strong>{date:dddd, MMMM d yyyy}</strong>.</p>
                   <pre style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:6px;padding:12px;font-size:13px;color:#334155;white-space:pre-wrap">{System.Net.WebUtility.HtmlEncode(sessionsSummary)}</pre>
                   <p style="color:#475569"><strong>Reason:</strong> {System.Net.WebUtility.HtmlEncode(reason)}</p>
-                  <a href="{approveLink}"
+                  <a href="{reviewLink}"
                      style="display:inline-block;margin:16px 0;padding:12px 28px;background:#22c55e;color:#fff;border-radius:8px;text-decoration:none;font-weight:600;font-size:15px">
-                    Approve Request
+                    Review Request
                   </a>
                   <p style="color:#94a3b8;font-size:12px;margin-top:8px">
-                    Clicking approve will immediately update the employee's time log. This link expires in 30 days.
+                    You can check the request and approve it on the page that opens. Nothing changes until you do. This link expires in 30 days.
                   </p>
                 </div>
                 """
         };
 
-        await SendMessageAsync(message, $"adjustment-request to {toEmail}");
+        return message;
     }
 
     public async Task SendMissedClockInReminderAsync(string toEmail, string toName, DateOnly missedDate)
@@ -89,7 +104,7 @@ public class EmailService(SmtpConfig config, ILogger<EmailService> logger) : IEm
             Text = $"""
                 <div style="font-family:sans-serif;max-width:480px;margin:0 auto">
                   <h2 style="color:#1e293b">Missing Time Log</h2>
-                  <p style="color:#475569">Hi {toName},</p>
+                  <p style="color:#475569">Hi {System.Net.WebUtility.HtmlEncode(toName)},</p>
                   <p style="color:#475569">
                     No clock-in was recorded for <strong>{missedDate:dddd, MMMM d yyyy}</strong>.
                     If this was a working day, please open the app and submit a time adjustment request with your hours and a brief reason.
@@ -171,7 +186,7 @@ public class EmailService(SmtpConfig config, ILogger<EmailService> logger) : IEm
             Text = $"""
                 <div style="font-family:sans-serif;max-width:480px;margin:0 auto">
                   <h2 style="color:#1e293b">Time Adjustment Request {char.ToUpper(statusWord[0])}{statusWord[1..]}</h2>
-                  <p style="color:#475569">Hi {toName},</p>
+                  <p style="color:#475569">Hi {System.Net.WebUtility.HtmlEncode(toName)},</p>
                   <p style="color:#475569">
                     Your time adjustment request for <strong>{date:dddd, MMMM d yyyy}</strong> has been
                     <strong style="color:{color}">{statusWord}</strong>.
@@ -370,7 +385,7 @@ public class EmailService(SmtpConfig config, ILogger<EmailService> logger) : IEm
             Text = $"""
                 <div style="font-family:sans-serif;max-width:480px;margin:0 auto">
                   <h2 style="color:#1e293b">Calendar Subscription Expiring Soon</h2>
-                  <p style="color:#475569">Hi {toName},</p>
+                  <p style="color:#475569">Hi {System.Net.WebUtility.HtmlEncode(toName)},</p>
                   <p style="color:#475569">
                     Your vacation calendar subscription link expires in <strong>{daysLeft} day{(daysLeft == 1 ? "" : "s")}</strong>,
                     on <strong>{expiresAt:dddd, MMMM d yyyy}</strong>. Once it expires, your calendar app will stop receiving updates.
@@ -386,6 +401,32 @@ public class EmailService(SmtpConfig config, ILogger<EmailService> logger) : IEm
         };
 
         await SendMessageAsync(message, $"calendar-token-expiring to {toEmail}");
+    }
+
+    public async Task SendEmailChangedAsync(string oldEmail, string toName, string newEmail)
+    {
+        var message = new MimeMessage();
+        message.From.Add(new MailboxAddress("Logr", config.From));
+        message.To.Add(new MailboxAddress(toName, oldEmail));
+        message.Subject = "Your email address was changed";
+        message.Body = new TextPart("html")
+        {
+            Text = $"""
+                <div style="font-family:sans-serif;max-width:480px;margin:0 auto">
+                  <h2 style="color:#1e293b">Your email address was changed</h2>
+                  <p style="color:#475569">Hi {System.Net.WebUtility.HtmlEncode(toName)},</p>
+                  <p style="color:#475569">
+                    Your Logr account now uses <strong>{System.Net.WebUtility.HtmlEncode(newEmail)}</strong> to log in.
+                    This address won't receive emails from Logr any more.
+                  </p>
+                  <p style="color:#475569">
+                    If this wasn't you, contact your administrator right away.
+                  </p>
+                </div>
+                """
+        };
+
+        await SendMessageAsync(message, "email address changed");
     }
 
     private async Task SendMessageAsync(MimeMessage message, string context)

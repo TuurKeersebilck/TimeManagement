@@ -2,7 +2,7 @@
 import { ref } from "vue";
 import { useRouter } from "vue-router";
 import { setupService } from "@/services/setupService";
-import { extractApiError } from "@/utils/apiError";
+import { useApiCall } from "@/composables/useApiCall";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Button } from "@/components/ui/button";
@@ -15,8 +15,19 @@ const email = ref("");
 const password = ref("");
 const confirmPassword = ref("");
 const showPassword = ref(false);
-const loading = ref(false);
-const error = ref("");
+
+const { execute: completeSetup, loading, error } = useApiCall(
+  async () => {
+    await setupService.complete({
+      fullName: fullName.value,
+      email: email.value,
+      password: password.value,
+      confirmPassword: confirmPassword.value,
+    });
+    router.push("/login");
+  },
+  { errorFallback: "Setup failed. Please try again." }
+);
 
 const handleSetup = async () => {
   error.value = "";
@@ -26,20 +37,7 @@ const handleSetup = async () => {
     return;
   }
 
-  loading.value = true;
-  try {
-    await setupService.complete({
-      fullName: fullName.value,
-      email: email.value,
-      password: password.value,
-      confirmPassword: confirmPassword.value,
-    });
-    router.push("/login");
-  } catch (err) {
-    error.value = extractApiError(err, "Setup failed. Please try again.");
-  } finally {
-    loading.value = false;
-  }
+  await completeSetup();
 };
 </script>
 

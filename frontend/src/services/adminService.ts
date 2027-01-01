@@ -23,7 +23,7 @@ export interface AdminTimeLog {
   employeeEmail: string;
   date: string;
   totalHours: number;
-  /** Minimum break deducted from totalHours because no break was logged that day; null if none. */
+  /** Minutes deducted from totalHours because the logged breaks were below the daily minimum; null if none. */
   breakAutoDeductedMinutes: number | null;
   description?: string;
   workedFromHome: boolean;

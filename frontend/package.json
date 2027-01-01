@@ -17,7 +17,7 @@
   "dependencies": {
     "@tailwindcss/vite": "^4.3.5",
     "@vueuse/core": "^15.1.0",
-    "axios": "^1.21.1",
+    "axios": "^1.22.0",
     "chart.js": "^4.6.2",
     "class-variance-authority": "^0.7.1",
     "clsx": "^2.1.1",
@@ -44,5 +44,9 @@
     "vite": "^8.3.8",
     "vite-plugin-vue-devtools": "^8.2.1",
     "vitest": "^5.1.1"
+  },
+  "overrides": {
+    "glob": "^14.0.6",
+    "minimatch": "^11.0.8"
   }
 }

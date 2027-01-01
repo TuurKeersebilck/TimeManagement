@@ -79,7 +79,7 @@ function toggle(section: string) {
 
             <div class="space-y-1.5">
               <p class="text-xs font-semibold uppercase tracking-wider text-slate-400 dark:text-slate-500">Break minimum</p>
-              <p class="text-sm text-slate-600 dark:text-slate-400">If a minimum break duration is configured for your account, the End Break button stays disabled until that minimum is met. A live countdown in M:SS ticks down while you're on break; once it reaches zero the button unlocks and switches to showing the elapsed time.</p>
+              <p class="text-sm text-slate-600 dark:text-slate-400">If a minimum break duration is configured for your account, the End Break button stays disabled until that minimum is met. A live countdown in M:SS ticks down while you're on break; once it reaches zero the button unlocks and switches to showing the elapsed time. There is no minimum in the weekend.</p>
             </div>
 
             <div class="space-y-1.5">
@@ -93,6 +93,11 @@ function toggle(section: string) {
             </div>
 
             <div class="space-y-1.5">
+              <p class="text-xs font-semibold uppercase tracking-wider text-slate-400 dark:text-slate-500">Checking a past month</p>
+              <p class="text-sm text-slate-600 dark:text-slate-400">The History tab shows one month at a time; use the arrows to go back. You see the month's balance, what every day counted for, when a break was deducted automatically, and any correction or carry-over with its reason. Once a month is settled, it also shows the balance it was settled with. Something not right? Send an adjustment request, or tell your admin when the month is already settled.</p>
+            </div>
+
+            <div class="space-y-1.5">
               <p class="text-xs font-semibold uppercase tracking-wider text-slate-400 dark:text-slate-500">Work from home</p>
               <p class="text-sm text-slate-600 dark:text-slate-400">Set the Working from home switch when you clock in; you can still change a day afterwards with the WFH switch in your history. When you clock in, the switch starts with your default WFH weekdays (Account page), or with what your admin already set for that day; you can still change it before clocking in.</p>
             </div>
@@ -100,8 +105,8 @@ function toggle(section: string) {
             <div class="space-y-1.5">
               <p class="text-xs font-semibold uppercase tracking-wider text-slate-400 dark:text-slate-500">Vacation interaction</p>
               <ul class="text-sm text-slate-600 dark:text-slate-400 space-y-1 list-disc list-inside">
-                <li><span class="font-medium text-slate-700 dark:text-slate-300">Full-day vacation</span> — clock-in is blocked for that day</li>
-                <li><span class="font-medium text-slate-700 dark:text-slate-300">Half-day vacation (0.5)</span> — only clock in and clock out are allowed; no break events</li>
+                <li><span class="font-medium text-slate-700 dark:text-slate-300">Full-day vacation</span>: clock-in is blocked for that day</li>
+                <li><span class="font-medium text-slate-700 dark:text-slate-300">Half-day vacation (0.5)</span>: only clock in and clock out are allowed; no break events, and no minimum break is deducted</li>
               </ul>
             </div>
           </div>
@@ -342,7 +347,7 @@ function toggle(section: string) {
               </div>
               <div class="space-y-1.5">
                 <p class="text-xs font-semibold uppercase tracking-wider text-slate-400 dark:text-slate-500">Adjustment requests from employees</p>
-                <p class="text-sm text-slate-600 dark:text-slate-400">Found under <span class="font-medium text-slate-700 dark:text-slate-300">Settings → Adjustment Requests</span>. A badge in the menu shows how many are waiting. Approve or reject them there, or approve with the one-click link in the notification email. Approving replaces that day's sessions with the requested ones. Pending requests block the month's settlement until they're handled.</p>
+                <p class="text-sm text-slate-600 dark:text-slate-400">Found under <span class="font-medium text-slate-700 dark:text-slate-300">Settings → Adjustment Requests</span>. A badge in the menu shows how many are waiting. Approve or reject them there, or open the link in the notification email, check the request and click Approve. Approving replaces that day's sessions with the requested ones. Pending requests block the month's settlement until they're handled.</p>
               </div>
             </div>
           </div>
@@ -363,7 +368,7 @@ function toggle(section: string) {
                 <p class="text-xs font-semibold uppercase tracking-wider text-slate-400 dark:text-slate-500">How the balance is calculated</p>
                 <ul class="text-sm text-slate-600 dark:text-slate-400 space-y-1 list-disc list-inside">
                   <li>Each day, hours worked are compared with that weekday's target (half a target on a half day of leave, none on full leave, holidays or weekends).</li>
-                  <li>If no break was logged, the minimum break is deducted automatically.</li>
+                  <li>If the breaks logged on a day add up to less than the minimum break, the missing minutes are deducted automatically (the whole minimum when no break was logged). Not in the weekend, and not on a half day of leave, which needs no break.</li>
                   <li>Today only counts against an employee once the day is over, so nobody starts the day a full day behind; hours beyond today's target count as soon as they clock out.</li>
                   <li>An employee counts from their first logged day, and a disabled employee until their last — so a mid-month start doesn't show up as missed days.</li>
                   <li>Flex adjustments (manual or carried over from a settlement) are added to the month they're dated in.</li>
@@ -375,7 +380,7 @@ function toggle(section: string) {
               </div>
               <div class="space-y-1.5">
                 <p class="text-xs font-semibold uppercase tracking-wider text-slate-400 dark:text-slate-500">Settlements</p>
-                <p class="text-sm text-slate-600 dark:text-slate-400">On the 1st of each month a settlement is created automatically for every active employee for the previous month; you can also <span class="font-medium text-slate-700 dark:text-slate-300">Generate</span> them yourself for any completed month. To confirm one, split the month's balance into <span class="font-medium text-slate-700 dark:text-slate-300">pay out</span>, <span class="font-medium text-slate-700 dark:text-slate-300">carry over</span> to next month and/or <span class="font-medium text-slate-700 dark:text-slate-300">deduct from next month</span>, and add notes if you like. Carry-overs appear as flex adjustments in the next month. Open or auto-closed sessions and pending adjustment requests in that month must be resolved first. An unconfirmed settlement always shows the month as it is now, so a sick day added later is included. Confirmed settlements are locked; if something changes afterwards, such as a sick day registered late, click <span class="font-medium text-slate-700 dark:text-slate-300">Reopen</span>: the carry-over is removed, the month is recalculated and you confirm it again. Next month has to be reopened first if it's already confirmed. The settlement also lists the manual corrections from that month on, so you can remove one that would now count twice. If the payroll CSV was already sent, send the new export.</p>
+                <p class="text-sm text-slate-600 dark:text-slate-400">On the 1st of each month a settlement is created automatically for every active employee for the previous month, and for somebody whose account was disabled but who still has hours in it; you can also <span class="font-medium text-slate-700 dark:text-slate-300">Generate</span> them yourself for any completed month. To confirm one, split the month's balance into <span class="font-medium text-slate-700 dark:text-slate-300">pay out</span>, <span class="font-medium text-slate-700 dark:text-slate-300">carry over</span> to next month and/or <span class="font-medium text-slate-700 dark:text-slate-300">deduct from next month</span>, and add notes if you like. Carry-overs appear as flex adjustments in the next month. Open or auto-closed sessions and pending adjustment requests in that month must be resolved first. An unconfirmed settlement always shows the month as it is now, so a sick day added later is included. Confirmed settlements are locked; if something changes afterwards, such as a sick day registered late, click <span class="font-medium text-slate-700 dark:text-slate-300">Reopen</span>: the carry-over is removed, the month is recalculated and you confirm it again. Next month has to be reopened first if it's already confirmed. The settlement also lists the manual corrections from that month on, so you can remove one that would now count twice. If the payroll CSV was already sent, send the new export.</p>
               </div>
               <div class="space-y-1.5">
                 <p class="text-xs font-semibold uppercase tracking-wider text-slate-400 dark:text-slate-500">Reminders by email</p>
@@ -383,7 +388,7 @@ function toggle(section: string) {
               </div>
               <div class="space-y-1.5">
                 <p class="text-xs font-semibold uppercase tracking-wider text-slate-400 dark:text-slate-500">Manual flex adjustments</p>
-                <p class="text-sm text-slate-600 dark:text-slate-400">On an employee's page, add or deduct hours from their flex balance with a date and reason (e.g. a training evening that wasn't clocked). Not possible in a month that's already settled (reopen the settlement first); carry-over adjustments created by a settlement can't be deleted.</p>
+                <p class="text-sm text-slate-600 dark:text-slate-400">On an employee's page, add or deduct hours from their flex balance with a date and reason (e.g. a training evening that wasn't clocked). Not possible in a month that's already settled (reopen the settlement first); carry-over adjustments created by a settlement can't be deleted. The employee sees the hours and the reason in their history.</p>
               </div>
             </div>
           </div>
@@ -486,10 +491,10 @@ function toggle(section: string) {
               <div class="space-y-1.5">
                 <p class="text-xs font-semibold uppercase tracking-wider text-slate-400 dark:text-slate-500">Emails the app sends</p>
                 <ul class="text-sm text-slate-600 dark:text-slate-400 space-y-1 list-disc list-inside">
-                  <li><span class="font-medium text-slate-700 dark:text-slate-300">Adjustment request</span> — to the admin notification address when an employee submits one, with a one-click approve link</li>
-                  <li><span class="font-medium text-slate-700 dark:text-slate-300">Vacation request</span> — to the admin notification address when an employee submits a vacation request (one email per submit, listing every period), with a link to review it in the app</li>
-                  <li><span class="font-medium text-slate-700 dark:text-slate-300">Settlement reminders</span> — to the admin notification address when settlements are ready, and every Monday while any are pending</li>
-                  <li><span class="font-medium text-slate-700 dark:text-slate-300">Missed clock-in</span> — to an employee the morning after a working day without any clock-in (not on full-day leave)</li>
+                  <li><span class="font-medium text-slate-700 dark:text-slate-300">Adjustment request</span>: to the admin notification address when an employee submits one, with a link to check and approve it</li>
+                  <li><span class="font-medium text-slate-700 dark:text-slate-300">Vacation request</span>: to the admin notification address when an employee submits a vacation request (one email per submit, listing every period), with a link to review it in the app</li>
+                  <li><span class="font-medium text-slate-700 dark:text-slate-300">Settlement reminders</span>: to the admin notification address when settlements are ready, and every Monday while any are pending</li>
+                  <li><span class="font-medium text-slate-700 dark:text-slate-300">Missed clock-in</span>: to an employee the morning after a working day without any clock-in (not on full-day leave)</li>
                 </ul>
                 <p class="text-sm text-slate-600 dark:text-slate-400">Each can be switched off under App Settings → Email types; leaving the notification address empty stops the admin emails. These are always sent: invites, password resets, the outcome of an employee's adjustment or vacation request, and a warning to an employee one to two weeks before their calendar feed expires.</p>
               </div>

@@ -15,7 +15,7 @@ public interface IEmailService
         DateOnly date,
         string sessionsSummary,
         string reason,
-        string approveLink);
+        string reviewLink);
 
     Task SendMissedClockInReminderAsync(string toEmail, string toName, DateOnly missedDate);
 
@@ -51,6 +51,9 @@ public interface IEmailService
         string? reviewNote);
 
     Task SendInviteEmailAsync(string toEmail, string inviteLink);
+
+    /// <summary>Goes to the old address, so the owner notices a change they didn't make.</summary>
+    Task SendEmailChangedAsync(string oldEmail, string toName, string newEmail);
 
     Task SendCalendarTokenExpiringEmailAsync(string toEmail, string toName, DateTimeOffset expiresAt);
 }

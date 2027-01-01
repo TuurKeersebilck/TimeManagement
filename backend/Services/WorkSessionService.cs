@@ -8,19 +8,17 @@ using TimeManagementBackend.Models.DTOs;
 
 namespace TimeManagementBackend.Services;
 
-public class WorkSessionService(AppDbContext db, IMapper mapper) : IWorkSessionService
+public class WorkSessionService(AppDbContext db, IMapper mapper, TimeProvider? clock = null) : IWorkSessionService
 {
+    private readonly TimeProvider _clock = clock ?? TimeProvider.System;
     private const int AllowedDeltaMinutes = 5;
 
     // ── Clock actions ──────────────────────────────────────────────────────────
 
     public async Task<WorkSessionDto> ClockInAsync(string userId, ClockInDto dto, CancellationToken ct = default)
     {
-        var serverStamp = TruncateToMinute(DateTimeOffset.UtcNow);
+        var serverStamp = TruncateToMinute(_clock.GetUtcNow());
         var effectiveTime = ResolveEffectiveTime(dto.RecordedAt, serverStamp);
-        var date = dto.TimeZoneId != null
-            ? ResolveLocalDate(effectiveTime, dto.TimeZoneId)
-            : DateOnly.FromDateTime(effectiveTime.UtcDateTime);
 
         await using var tx = await db.Database.BeginTransactionAsync(
             System.Data.IsolationLevel.Serializable, ct);
@@ -29,6 +27,19 @@ public class WorkSessionService(AppDbContext db, IMapper mapper) : IWorkSessionS
             if (await db.WorkSessions.AnyAsync(
                 s => s.UserId == userId && s.Status == WorkSessionStatus.Open, ct))
                 throw new ValidationException("You are already clocked in.");
+
+            // The ±5 minutes may not reach back into hours that were already clocked: clocking in and
+            // out over and over would count the same minutes again each time.
+            var latestClockOut = await db.WorkSessions
+                .Where(s => s.UserId == userId && s.Status == WorkSessionStatus.Closed
+                            && s.ClockOut > effectiveTime
+                            && s.ClockOut <= serverStamp.AddMinutes(AllowedDeltaMinutes))
+                .MaxAsync(s => s.ClockOut, ct);
+            effectiveTime = latestClockOut ?? effectiveTime;
+
+            // The company's date, never the client's: a device set to another timezone could otherwise
+            // log hours on the day before or after, past leave and settled months.
+            var date = TimeCalculationHelper.BusinessDate(effectiveTime);
 
             var vacationTotal = await db.VacationDays
                 .Where(v => v.UserId == userId && v.Date == date)
@@ -72,7 +83,7 @@ public class WorkSessionService(AppDbContext db, IMapper mapper) : IWorkSessionS
 
     public async Task<WorkSessionDto> ClockOutAsync(string userId, ClockOutDto dto, CancellationToken ct = default)
     {
-        var serverStamp = TruncateToMinute(DateTimeOffset.UtcNow);
+        var serverStamp = TruncateToMinute(_clock.GetUtcNow());
         var effectiveTime = ResolveEffectiveTime(dto.RecordedAt, serverStamp);
 
         await using var tx = await db.Database.BeginTransactionAsync(
@@ -87,6 +98,7 @@ public class WorkSessionService(AppDbContext db, IMapper mapper) : IWorkSessionS
             if (session.Breaks.Any(b => b.BreakEnd == null))
                 throw new ValidationException("You must end your break before clocking out.");
 
+            effectiveTime = NotBeforeUpcomingClockIn(effectiveTime, session, serverStamp);
             if (effectiveTime < session.ClockIn)
                 throw new ValidationException(
                     $"Clock-out time cannot be before clock-in at {session.ClockIn:HH:mm} UTC.");
@@ -111,7 +123,7 @@ public class WorkSessionService(AppDbContext db, IMapper mapper) : IWorkSessionS
 
     public async Task<BreakRecordDto> StartBreakAsync(string userId, StartBreakDto dto, CancellationToken ct = default)
     {
-        var serverStamp = TruncateToMinute(DateTimeOffset.UtcNow);
+        var serverStamp = TruncateToMinute(_clock.GetUtcNow());
         var effectiveTime = ResolveEffectiveTime(dto.RecordedAt, serverStamp);
 
         await using var tx = await db.Database.BeginTransactionAsync(
@@ -126,6 +138,7 @@ public class WorkSessionService(AppDbContext db, IMapper mapper) : IWorkSessionS
             if (session.Breaks.Any(b => b.BreakEnd == null))
                 throw new ValidationException("You are already on a break.");
 
+            effectiveTime = NotBeforeUpcomingClockIn(effectiveTime, session, serverStamp);
             if (effectiveTime < session.ClockIn)
                 throw new ValidationException(
                     $"Break cannot start before clock-in at {session.ClockIn:HH:mm} UTC.");
@@ -144,7 +157,7 @@ public class WorkSessionService(AppDbContext db, IMapper mapper) : IWorkSessionS
                 .Where(v => v.UserId == userId && v.Date == session.Date)
                 .SumAsync(v => (decimal?)v.Amount, ct) ?? 0m;
 
-            if (vacationTotal == 0.5m)
+            if (TimeCalculationHelper.IsHalfDayOfLeave(vacationTotal))
                 throw new ValidationException("Breaks are not permitted on half-day vacation days.");
 
             var breakRecord = new BreakRecord
@@ -176,7 +189,7 @@ public class WorkSessionService(AppDbContext db, IMapper mapper) : IWorkSessionS
 
     public async Task<BreakRecordDto> EndBreakAsync(string userId, EndBreakDto dto, CancellationToken ct = default)
     {
-        var serverStamp = TruncateToMinute(DateTimeOffset.UtcNow);
+        var serverStamp = TruncateToMinute(_clock.GetUtcNow());
         var effectiveTime = ResolveEffectiveTime(dto.RecordedAt, serverStamp);
 
         await using var tx = await db.Database.BeginTransactionAsync(
@@ -198,7 +211,12 @@ public class WorkSessionService(AppDbContext db, IMapper mapper) : IWorkSessionS
 
             var config = await db.AppConfigurations.FirstOrDefaultAsync(ct);
             var target = await db.EmployeeTargets.FirstOrDefaultAsync(t => t.UserId == userId, ct);
-            var minimumMinutes = TimeCalculationHelper.ResolveMinimumBreakMinutes(target, config);
+            var leaveToday = await db.VacationDays
+                .Where(v => v.UserId == userId && v.Date == session.Date)
+                .SumAsync(v => (decimal?)v.Amount, ct) ?? 0m;
+            // Leave can be booked during the break, which then has no minimum any more.
+            var minimumMinutes = TimeCalculationHelper.MinimumBreakOnDay(
+                TimeCalculationHelper.ResolveMinimumBreakMinutes(target, config), session.Date, leaveToday);
 
             if (minimumMinutes is > 0)
             {
@@ -243,12 +261,11 @@ public class WorkSessionService(AppDbContext db, IMapper mapper) : IWorkSessionS
     /// Reverts the employee's most recent clock action if it is <paramref name="action"/> and was
     /// taken in the current or previous minute (server stamps are minute-truncated, so the window
     /// is 1–2 minutes). Meant for fat-fingered taps; older mistakes go through adjustment requests.
-    /// A started break is deleted rather than ended, so a few-second "break" can't count as the
-    /// day's logged break and skip the automatic minimum-break deduction.
+    /// A started break is deleted rather than ended, so no few-second "break" is left on the day.
     /// </summary>
     public async Task UndoActionAsync(string userId, ClockAction action, CancellationToken ct = default)
     {
-        var windowStart = TruncateToMinute(DateTimeOffset.UtcNow).AddMinutes(-1);
+        var windowStart = TruncateToMinute(_clock.GetUtcNow()).AddMinutes(-1);
 
         await using var tx = await db.Database.BeginTransactionAsync(
             System.Data.IsolationLevel.Serializable, ct);
@@ -349,7 +366,12 @@ public class WorkSessionService(AppDbContext db, IMapper mapper) : IWorkSessionS
 
     public async Task<TodayStatusDto> GetTodayAsync(string userId, CancellationToken ct = default)
     {
-        var today = DateOnly.FromDateTime(DateTime.UtcNow);
+        // Somebody who is still clocked in after midnight is still working on the day they started:
+        // without it the page would offer to clock in instead of out.
+        var today = await db.WorkSessions
+            .Where(s => s.UserId == userId && s.Status == WorkSessionStatus.Open)
+            .Select(s => (DateOnly?)s.Date)
+            .FirstOrDefaultAsync(ct) ?? TimeCalculationHelper.BusinessDate(_clock.GetUtcNow());
 
         var sessions = await db.WorkSessions
             .AsNoTracking()
@@ -380,7 +402,7 @@ public class WorkSessionService(AppDbContext db, IMapper mapper) : IWorkSessionS
 
         if (session == null) return null;
 
-        var now = DateTimeOffset.UtcNow;
+        var now = _clock.GetUtcNow();
         var openBreakStart = session.Breaks.FirstOrDefault(b => b.BreakEnd == null)?.BreakStart;
 
         var closedBreakMinutes = session.Breaks
@@ -435,6 +457,13 @@ public class WorkSessionService(AppDbContext db, IMapper mapper) : IWorkSessionS
             .GroupBy(v => v.Date)
             .ToDictionary(g => g.Key, g => g.OrderByDescending(v => v.Amount).First());
 
+        // Not from the list above: that one leaves out days whose leave type was deleted since.
+        var leaveByDate = await db.VacationDays
+            .Where(v => v.UserId == userId)
+            .GroupBy(v => v.Date)
+            .Select(g => new { Date = g.Key, Total = g.Sum(v => v.Amount) })
+            .ToDictionaryAsync(g => g.Date, g => g.Total, ct);
+
         var workDayByDate = workDays.ToDictionary(d => d.Date);
 
         var config = await db.AppConfigurations.AsNoTracking().FirstOrDefaultAsync(ct);
@@ -445,9 +474,10 @@ public class WorkSessionService(AppDbContext db, IMapper mapper) : IWorkSessionS
             .GroupBy(s => s.Date)
             .Select(g =>
             {
-                // Same per-day rule as the overtime balance and payroll (minimum break deducted
-                // when none was logged), so the day rows and week/month totals match them.
-                var (workedMinutes, _) = TimeCalculationHelper.CalculateDayWorkedMinutes(g, minimumBreakMinutes);
+                // Same per-day rule as the overtime balance and payroll (breaks topped up to the
+                // daily minimum), so the day rows and week/month totals match them.
+                var (workedMinutes, _) = TimeCalculationHelper.CalculateDayWorkedMinutes(
+                    g, TimeCalculationHelper.MinimumBreakOnDay(minimumBreakMinutes, g.Key, leaveByDate.GetValueOrDefault(g.Key)));
                 var totalHours = workedMinutes / 60.0;
 
                 vacationByDate.TryGetValue(g.Key, out var vacation);
@@ -544,6 +574,17 @@ public class WorkSessionService(AppDbContext db, IMapper mapper) : IWorkSessionS
     private static DateTimeOffset TruncateToMinute(DateTimeOffset dt) =>
         new DateTimeOffset(dt.Year, dt.Month, dt.Day, dt.Hour, dt.Minute, 0, TimeSpan.Zero);
 
+    /// <summary>
+    /// A clock-in can lie a few minutes ahead: entered that way, or right after a clock-out that was.
+    /// Whatever is pressed in the meantime happens at that clock-in instead of being refused.
+    /// </summary>
+    private static DateTimeOffset NotBeforeUpcomingClockIn(
+        DateTimeOffset time, WorkSession session, DateTimeOffset serverStamp) =>
+        time < session.ClockIn && session.ClockIn > serverStamp
+            && session.ClockIn <= serverStamp.AddMinutes(AllowedDeltaMinutes)
+            ? session.ClockIn
+            : time;
+
     private static DateTimeOffset ResolveEffectiveTime(DateTimeOffset? clientTime, DateTimeOffset serverStamp)
     {
         if (!clientTime.HasValue) return serverStamp;
@@ -551,19 +592,6 @@ public class WorkSessionService(AppDbContext db, IMapper mapper) : IWorkSessionS
         return Math.Abs((clientTruncated - serverStamp).TotalMinutes) <= AllowedDeltaMinutes
             ? clientTruncated
             : serverStamp;
-    }
-
-    private static DateOnly ResolveLocalDate(DateTimeOffset utcTime, string timeZoneId)
-    {
-        try
-        {
-            var tz = TimeZoneInfo.FindSystemTimeZoneById(timeZoneId);
-            return DateOnly.FromDateTime(TimeZoneInfo.ConvertTimeFromUtc(utcTime.UtcDateTime, tz));
-        }
-        catch (TimeZoneNotFoundException)
-        {
-            return DateOnly.FromDateTime(utcTime.UtcDateTime);
-        }
     }
 
     private async Task UpsertWorkDayAsync(

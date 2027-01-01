@@ -100,7 +100,8 @@ public class PublicHolidayService(AppDbContext db, HttpClient httpClient, ILogge
         // an admin-added custom holiday alone shouldn't block the real auto-fetch forever.
         var exists = await db.PublicHolidays
             .AnyAsync(h => h.CountryCode == config.CountryCode && h.Year == year && !h.IsCustom, ct);
-        if (!exists)
+        // Every year asked for would be another request to the provider and more rows, so not any number.
+        if (!exists && Math.Abs(year - DateTime.UtcNow.Year) <= 10)
             await TryFetchAndStoreAsync(config.CountryCode, year, ct);
 
         return await db.PublicHolidays
@@ -128,7 +129,7 @@ public class PublicHolidayService(AppDbContext db, HttpClient httpClient, ILogge
             ?? throw new ResourceNotFoundException("No country configured.");
 
         if (!DateOnly.TryParse(dto.Date, out var date))
-            throw new ArgumentException("Invalid date format. Use YYYY-MM-DD.");
+            throw new Exceptions.ValidationException("Invalid date format. Use YYYY-MM-DD.");
 
         var holiday = new PublicHoliday
         {

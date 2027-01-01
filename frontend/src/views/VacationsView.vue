@@ -46,6 +46,7 @@ import {
   HourglassIcon,
   PencilLineIcon,
 } from "lucide-vue-next";
+import { buildMonthGrid, toLocalDateStr, type CalendarDay } from "@/lib/dates";
 
 const toast = useAppToast();
 const { confirm } = useConfirmDialog();
@@ -206,52 +207,11 @@ const goToday = () => {
   currentMonth.value = new Date();
 };
 
-interface CalDay {
-  iso: string;
-  day: number;
-  isCurrentMonth: boolean;
-  isToday: boolean;
-  isWeekend: boolean;
-}
+const todayIso = toLocalDateStr(new Date());
 
-const toIso = (d: Date) => {
-  const y = d.getFullYear();
-  const m = String(d.getMonth() + 1).padStart(2, "0");
-  const day = String(d.getDate()).padStart(2, "0");
-  return `${y}-${m}-${day}`;
-};
-
-const todayIso = toIso(new Date());
-
-const calendarDays = computed<CalDay[]>(() => {
-  const year = currentMonth.value.getFullYear();
-  const month = currentMonth.value.getMonth();
-  const firstDay = new Date(year, month, 1);
-  const lastDay = new Date(year, month + 1, 0);
-  const startDow = (firstDay.getDay() + 6) % 7; // Monday = 0
-
-  const days: CalDay[] = [];
-
-  for (let i = startDow - 1; i >= 0; i--) {
-    const d = new Date(year, month, -i);
-    const dow = d.getDay();
-    days.push({ iso: toIso(d), day: d.getDate(), isCurrentMonth: false, isToday: false, isWeekend: dow === 0 || dow === 6 });
-  }
-  for (let n = 1; n <= lastDay.getDate(); n++) {
-    const d = new Date(year, month, n);
-    const iso = toIso(d);
-    const dow = d.getDay();
-    days.push({ iso, day: n, isCurrentMonth: true, isToday: iso === todayIso, isWeekend: dow === 0 || dow === 6 });
-  }
-  const remaining = 42 - days.length;
-  for (let n = 1; n <= remaining; n++) {
-    const d = new Date(year, month + 1, n);
-    const dow = d.getDay();
-    days.push({ iso: toIso(d), day: d.getDate(), isCurrentMonth: false, isToday: false, isWeekend: dow === 0 || dow === 6 });
-  }
-
-  return days;
-});
+const calendarDays = computed(() =>
+  buildMonthGrid(currentMonth.value.getFullYear(), currentMonth.value.getMonth())
+);
 
 const holidaysByDate = computed(() => {
   const map = new Map<string, PublicHoliday>();
@@ -275,7 +235,7 @@ const pendingByDate = computed(() => {
     const d = new Date(r.startDate + "T00:00:00");
     const end = new Date(r.endDate + "T00:00:00");
     while (d <= end) {
-      const iso = toIso(d);
+      const iso = toLocalDateStr(d);
       const dow = d.getDay();
       const holiday = holidaysByDate.value.get(iso);
       if (dow !== 0 && dow !== 6 && (!holiday || holiday.isWorkingDay)) {
@@ -288,12 +248,12 @@ const pendingByDate = computed(() => {
   return map;
 });
 
-const isBookableCell = (cell: CalDay) =>
+const isBookableCell = (cell: CalendarDay) =>
   !cell.isWeekend &&
   bookableBalances.value.length > 0 &&
   !(holidaysByDate.value.has(cell.iso) && !holidaysByDate.value.get(cell.iso)!.isWorkingDay);
 
-const isCellInteractive = (cell: CalDay) =>
+const isCellInteractive = (cell: CalendarDay) =>
   cell.isCurrentMonth &&
   (vacationsByDate.value.has(cell.iso) || pendingByDate.value.has(cell.iso) || isBookableCell(cell));
 
@@ -339,7 +299,7 @@ const workingDaysInRange = computed(() => {
   const d = new Date(start);
   while (d <= end) {
     const dow = d.getDay();
-    const iso = toIso(d);
+    const iso = toLocalDateStr(d);
     const holiday = holidaysByDate.value.get(iso);
     if (dow !== 0 && dow !== 6 && (!holiday || holiday.isWorkingDay)) count++;
     d.setDate(d.getDate() + 1);
@@ -395,7 +355,7 @@ const highlightedRange = computed(() => {
   const d = new Date(s + "T00:00:00");
   const end = new Date(e + "T00:00:00");
   while (d <= end) {
-    set.add(toIso(d));
+    set.add(toLocalDateStr(d));
     d.setDate(d.getDate() + 1);
   }
   return set;
@@ -682,8 +642,8 @@ const deleteDay = (day: VacationDay) => {
         vacationDays.value = vacationDays.value.filter((d) => d.id !== day.id);
         balances.value = await vacationService.getBalances(new Date().getFullYear(), actingEmployeeId.value);
         toast.success("Vacation day removed");
-      } catch {
-        toast.error("Failed to delete");
+      } catch (err) {
+        toast.error(extractApiError(err, "Failed to delete"));
       }
     },
   });

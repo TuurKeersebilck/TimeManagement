@@ -4,6 +4,7 @@ import {
   holidayService,
   type PublicHoliday,
   type AvailableCountry,
+  WEEKDAYS,
   type DayOfWeek,
 } from "@/services/holidayService";
 import { useAppToast } from "@/composables/useAppToast";
@@ -50,15 +51,6 @@ const countryCode = ref<string>("");
 const countries = ref<AvailableCountry[]>([]);
 const holidays = ref<PublicHoliday[]>([]);
 
-const DAYS_MON_SUN: DayOfWeek[] = [
-  "Monday",
-  "Tuesday",
-  "Wednesday",
-  "Thursday",
-  "Friday",
-  "Saturday",
-  "Sunday",
-];
 const globalTargets = ref<Record<DayOfWeek, string>>({
   Monday: "",
   Tuesday: "",
@@ -217,7 +209,7 @@ const deleteHoliday = (holiday: PublicHoliday) => {
 const saveTargets = async () => {
   savingTargets.value = true;
   try {
-    const targets = DAYS_MON_SUN.map((day) => ({
+    const targets = WEEKDAYS.map((day) => ({
       dayOfWeek: day,
       hours: globalTargets.value[day] ? parseFloat(globalTargets.value[day]) : 0,
     }));
@@ -498,7 +490,7 @@ const formatDate = (iso: string) =>
 
           <div class="rounded-lg border border-slate-100 dark:border-slate-800 divide-y divide-slate-100 dark:divide-slate-800 mb-4">
             <div
-              v-for="day in DAYS_MON_SUN"
+              v-for="day in WEEKDAYS"
               :key="day"
               class="flex items-center justify-between gap-3 px-4 py-2.5"
             >
@@ -523,7 +515,7 @@ const formatDate = (iso: string) =>
           <div class="border-t border-slate-100 dark:border-slate-800 pt-5 mt-5">
             <p class="text-sm font-medium text-slate-900 dark:text-slate-100 mb-1">Minimum break duration</p>
             <p class="text-xs text-slate-500 dark:text-slate-400 mb-3">
-              Employees must wait this many minutes before they can end their break. Leave blank to disable. Does not apply on half-day vacation days. Can be overridden per employee.
+              Employees must wait this many minutes before they can end their break. Leave blank to disable. Does not apply in the weekend or on half-day vacation days. Can be overridden per employee.
             </p>
             <div class="flex items-end gap-3">
               <div class="space-y-1.5">

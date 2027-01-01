@@ -6,6 +6,7 @@ import { ChevronLeftIcon, ChevronRightIcon, XIcon } from "lucide-vue-next";
 import type { VacationDay, TeamVacationDay } from "@/services/vacationService";
 import { holidayService, type PublicHoliday } from "@/services/holidayService";
 import { employeeColor } from "@/lib/employeeColors";
+import { buildMonthGrid, type CalendarDay } from "@/lib/dates";
 
 const props = defineProps<{
   open: boolean;
@@ -47,61 +48,18 @@ const holidaysByDate = computed(() => {
 
 // ─── Calendar grid ─────────────────────────────────────────────────────────────
 
-const toIso = (d: Date) => {
-  const y = d.getFullYear();
-  const m = String(d.getMonth() + 1).padStart(2, "0");
-  const day = String(d.getDate()).padStart(2, "0");
-  return `${y}-${m}-${day}`;
-};
-
-const todayIso = toIso(new Date());
-
-interface CalDay {
-  iso: string;
-  day: number;
-  isCurrentMonth: boolean;
-  isToday: boolean;
-  isWeekend: boolean;
-}
-
 interface MiniCalMonth {
   year: number;
   month: number;
   label: string;
-  days: CalDay[];
-}
-
-function buildCalendarDays(year: number, month: number): CalDay[] {
-  const firstDay = new Date(year, month, 1);
-  const lastDay = new Date(year, month + 1, 0);
-  const startDow = (firstDay.getDay() + 6) % 7;
-  const days: CalDay[] = [];
-
-  for (let i = startDow - 1; i >= 0; i--) {
-    const d = new Date(year, month, -i);
-    const dow = d.getDay();
-    days.push({ iso: toIso(d), day: d.getDate(), isCurrentMonth: false, isToday: false, isWeekend: dow === 0 || dow === 6 });
-  }
-  for (let n = 1; n <= lastDay.getDate(); n++) {
-    const d = new Date(year, month, n);
-    const iso = toIso(d);
-    const dow = d.getDay();
-    days.push({ iso, day: n, isCurrentMonth: true, isToday: iso === todayIso, isWeekend: dow === 0 || dow === 6 });
-  }
-  const remaining = 42 - days.length;
-  for (let n = 1; n <= remaining; n++) {
-    const d = new Date(year, month + 1, n);
-    const dow = d.getDay();
-    days.push({ iso: toIso(d), day: d.getDate(), isCurrentMonth: false, isToday: false, isWeekend: dow === 0 || dow === 6 });
-  }
-  return days;
+  days: CalendarDay[];
 }
 
 const overlayMonths = computed<MiniCalMonth[]>(() => {
   const months: MiniCalMonth[] = [];
   for (let m = 0; m < 12; m++) {
     const label = new Date(overlayYear.value, m, 1).toLocaleDateString(undefined, { month: "long" });
-    months.push({ year: overlayYear.value, month: m, label, days: buildCalendarDays(overlayYear.value, m) });
+    months.push({ year: overlayYear.value, month: m, label, days: buildMonthGrid(overlayYear.value, m) });
   }
   return months;
 });

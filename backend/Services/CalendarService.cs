@@ -21,7 +21,7 @@ public class CalendarService(AppDbContext db) : ICalendarService
         var user = await db.Users
             .AsNoTracking()
             .FirstOrDefaultAsync(u => u.Id == userId, ct)
-            ?? throw new InvalidOperationException("User not found.");
+            ?? throw new Exceptions.ResourceNotFoundException("User not found.");
 
         var hasToken = user.CalendarTokenHash != null && user.CalendarTokenExpiresAt > DateTimeOffset.UtcNow;
         return (hasToken, hasToken ? user.CalendarTokenExpiresAt : null);
@@ -31,7 +31,7 @@ public class CalendarService(AppDbContext db) : ICalendarService
         string userId, CancellationToken ct = default)
     {
         var user = await db.Users.FirstOrDefaultAsync(u => u.Id == userId, ct)
-            ?? throw new InvalidOperationException("User not found.");
+            ?? throw new Exceptions.ResourceNotFoundException("User not found.");
 
         return await IssueTokenAsync(user, ct);
     }
@@ -42,7 +42,7 @@ public class CalendarService(AppDbContext db) : ICalendarService
 
         var user = await db.Users
             .AsNoTracking()
-            .FirstOrDefaultAsync(u => u.CalendarTokenHash == inputHash, ct);
+            .FirstOrDefaultAsync(u => u.CalendarTokenHash == inputHash && !u.IsDisabled, ct);
 
         if (user == null)
             return null;

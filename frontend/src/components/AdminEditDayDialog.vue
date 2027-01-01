@@ -27,6 +27,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { AlertTriangleIcon, Loader2Icon, Trash2Icon } from "lucide-vue-next";
+import { toLocalDateStr } from "@/lib/dates";
 
 /**
  * Lets an admin set an employee's sessions for one day directly — edit, add or remove — instead
@@ -54,12 +55,10 @@ const wfh = ref(false);
 const dayLog = ref<AdminTimeLog | null>(null);
 const settledMonths = ref(new Set<string>());
 const loading = ref(false);
+const loadFailed = ref(false);
 const saving = ref(false);
 
-const todayStr = () => {
-  const d = new Date();
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
-};
+const todayStr = () => toLocalDateStr(new Date());
 
 const isAdding = computed(() => props.date === null);
 const stillClockedIn = computed(() => dayLog.value?.hasOpenSession === true);
@@ -103,6 +102,11 @@ async function loadDay(date: string) {
   const request = ++loadRequest;
   loadedDate.value = date;
   loading.value = true;
+  loadFailed.value = false;
+  // Nothing of the day (or employee) before may stay behind in the form
+  dayLog.value = null;
+  sessions.value = [];
+  wfh.value = false;
   try {
     const [logs, workedFromHome] = await Promise.all([
       adminService.getAllTimeLogs({ userId: props.employeeId, dateFrom: date, dateTo: date }),
@@ -113,7 +117,8 @@ async function loadDay(date: string) {
     sessions.value = toEditable(dayLog.value);
     wfh.value = workedFromHome;
   } catch {
-    if (request === loadRequest) toast.error("Failed to load this day");
+    // Saving stays blocked: an empty form would remove the hours that couldn't be loaded.
+    if (request === loadRequest) loadFailed.value = true;
   } finally {
     if (request === loadRequest) loading.value = false;
   }
@@ -140,7 +145,6 @@ watch(
     if (!isOpen) return;
     selectedDate.value = props.date ?? todayStr();
     reason.value = "";
-    dayLog.value = null;
     loadDay(selectedDate.value);
     loadSettledMonths();
   },
@@ -240,6 +244,10 @@ function deleteDay() {
           <Loader2Icon class="size-3 animate-spin" />
           Loading this day…
         </div>
+        <div v-else-if="loadFailed" class="flex items-center justify-between gap-2 text-sm text-destructive">
+          This day couldn't be loaded, so it can't be changed right now.
+          <Button size="sm" variant="outline" @click="loadDay(selectedDate)">Try again</Button>
+        </div>
         <template v-else-if="isFuture">
           <div class="flex items-center gap-3">
             <Switch id="admin-edit-wfh" v-model="wfh" />
@@ -294,7 +302,7 @@ function deleteDay() {
           <Button variant="outline" @click="open = false">Cancel</Button>
           <Button
             :variant="removesDay ? 'destructive' : 'default'"
-            :disabled="saving || loading || stillClockedIn || !selectedDate"
+            :disabled="saving || loading || loadFailed || stillClockedIn || !selectedDate"
             @click="save"
           >
             <Loader2Icon v-if="saving" class="size-4 animate-spin" />

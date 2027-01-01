@@ -94,10 +94,19 @@ describe("authService session state", () => {
     expect(authService.isAuthenticated()).toBe(false);
   });
 
-  it("clears the session on logout even when the API call fails", async () => {
-    // A user who clicks log out must end up logged out locally regardless.
+  it("doesn't pretend to be logged out when the server couldn't end the session", async () => {
+    // The session cookie is HttpOnly, so it's still there for the next person at this computer.
     authService.setUserInfo("emma@example.test", "Emma Employee", ["Admin"]);
     api.post.mockRejectedValue(new Error("network down"));
+
+    await expect(authService.logout()).rejects.toThrow("network down");
+
+    expect(authService.isAuthenticated()).toBe(true);
+  });
+
+  it("clears the session on logout when it had already expired", async () => {
+    authService.setUserInfo("emma@example.test", "Emma Employee", ["Admin"]);
+    api.post.mockRejectedValue({ response: { status: 401 } });
 
     await authService.logout();
 

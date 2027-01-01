@@ -127,7 +127,9 @@ All routes under `/api/`. JWT required on all routes except auth.
 | POST | `/` | Submit a time correction request |
 | GET | `/` | List own adjustment requests |
 | POST | `/{id}/reject` | Reject a request (admin) |
-| GET | `/approve/{token}` | Approve via email link token (admin) |
+| POST | `/email-approval/preview` | Show the request behind an emailed link (token in the body) |
+| POST | `/email-approval` | Approve with the token from the emailed link (token in the body) |
+| GET | `/approve/{token}` | Old emailed link: only redirects to the confirmation page |
 
 **Notifications — `/api/notifications`**
 

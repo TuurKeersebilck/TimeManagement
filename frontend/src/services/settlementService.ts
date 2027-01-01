@@ -8,6 +8,8 @@ export interface MonthlySettlementDto {
   id: number;
   userId: string;
   employeeName: string;
+  /** The account is disabled, so normally there is no next month to carry hours to. */
+  employeeIsDisabled: boolean;
   year: number;
   month: number;
   netBalanceHours: number;
@@ -30,6 +32,8 @@ export interface BlockerDto {
 }
 
 export interface ConfirmSettlementPayload {
+  /** The balance on the screen; the server refuses (SETTLEMENT_CHANGED) when it's another one by now. */
+  balanceHours: number;
   /** Overtime hours paid out via payroll. Must be 0 for a deficit month. */
   paidOutHours: number;
   /**

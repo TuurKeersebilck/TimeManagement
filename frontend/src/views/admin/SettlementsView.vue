@@ -10,7 +10,7 @@ import {
 import { workSessionService, type OvertimeResultDto } from "@/services/workSessionService";
 import { adminService, type TimeBankAdjustment } from "@/services/adminService";
 import { useAppToast } from "@/composables/useAppToast";
-import { extractApiError } from "@/utils/apiError";
+import { extractApiError, getCodedError } from "@/utils/apiError";
 import {
   Table,
   TableBody,
@@ -62,12 +62,14 @@ const selectedMonth = ref(now.getMonth() + 1); // 1-based
 function prevMonth() {
   if (selectedMonth.value === 1) { selectedYear.value--; selectedMonth.value = 12; }
   else selectedMonth.value--;
+  settlements.value = [];
   load();
 }
 
 function nextMonth() {
   if (selectedMonth.value === 12) { selectedYear.value++; selectedMonth.value = 1; }
   else selectedMonth.value++;
+  settlements.value = [];
   load();
 }
 
@@ -126,14 +128,20 @@ const allocationValid = computed(
 
 // ─── Data loading ─────────────────────────────────────────────────────────────
 
+let latestLoad = 0;
+
 async function load() {
+  // Switching months quickly can overlap requests; only the latest may fill the list, or one
+  // month's settlements end up under the name of another.
+  const thisLoad = ++latestLoad;
   loading.value = true;
   try {
-    settlements.value = await settlementService.getAll(selectedYear.value, selectedMonth.value);
+    const loaded = await settlementService.getAll(selectedYear.value, selectedMonth.value);
+    if (thisLoad === latestLoad) settlements.value = loaded;
   } catch (err) {
-    toast.error(extractApiError(err, "Failed to load settlements"));
+    if (thisLoad === latestLoad) toast.error(extractApiError(err, "Failed to load settlements"));
   } finally {
-    loading.value = false;
+    if (thisLoad === latestLoad) loading.value = false;
   }
 }
 
@@ -146,9 +154,12 @@ async function generateSettlements() {
   }
   generating.value = true;
   const beforeCount = settlements.value.length;
+  const year = selectedYear.value;
+  const month = selectedMonth.value;
   try {
-    settlements.value = await settlementService.generate(selectedYear.value, selectedMonth.value);
-    const newCount = settlements.value.length - beforeCount;
+    const generated = await settlementService.generate(year, month);
+    if (year === selectedYear.value && month === selectedMonth.value) settlements.value = generated;
+    const newCount = generated.length - beforeCount;
     toast.success(
       newCount === 0
         ? "Settlements are up to date"
@@ -163,17 +174,18 @@ async function generateSettlements() {
   }
 }
 
-// Sensible defaults: overtime months prefill a full pay-out, deficit months a full deduction —
-// both freely editable
+// Sensible defaults, freely editable: overtime months prefill a full pay-out, deficit months a full
+// deduction. Not for somebody who left: there's no next month to deduct it from.
 function prefillAllocation(s: MonthlySettlementDto) {
   payOutInput.value = s.netBalanceHours > 0 ? String(s.netBalanceHours) : "";
   carryOverInput.value = "";
-  deductInput.value = s.netBalanceHours < 0 ? String(-s.netBalanceHours) : "";
+  deductInput.value = s.netBalanceHours < 0 && !s.employeeIsDisabled ? String(-s.netBalanceHours) : "";
 }
 
 // Keeps the table row in step with the dialog after a recalculation or reopen
 function replaceSettlement(updated: MonthlySettlementDto) {
-  selected.value = updated;
+  // A late answer for an employee opened before must not take over the dialog
+  if (selected.value?.id === updated.id) selected.value = updated;
   settlements.value = settlements.value.map((s) => (s.id === updated.id ? updated : s));
 }
 
@@ -186,19 +198,31 @@ async function openDetail(s: MonthlySettlementDto) {
   await loadDetail(s);
 }
 
+let latestDetailLoad = 0;
+
 async function loadDetail(s: MonthlySettlementDto) {
+  const thisLoad = ++latestDetailLoad;
+  const isOutdated = () => thisLoad !== latestDetailLoad;
+
+  // Confirm stays blocked until this is done, and nothing of the previous employee may stay
+  // behind: these are the hours that get paid out.
   loadingDetail.value = true;
+  payOutInput.value = carryOverInput.value = deductInput.value = "";
+  detailOvertime.value = null;
+  corrections.value = [];
   try {
     // A pending settlement always shows the month as it is now, e.g. with a sick day added later
     if (s.status === "PendingReview") replaceSettlement(await settlementService.recalculate(s.id));
   } catch {
     // Keep the stored numbers; the breakdown below still loads
+    if (!isOutdated()) toast.error("Couldn't recalculate this settlement, so it shows the saved numbers");
   }
+  if (isOutdated()) return;
   prefillAllocation(selected.value ?? s);
   loadCorrections(s);
   try {
     // Fetch per-day breakdown for this user/month
-    detailOvertime.value = await (async () => {
+    const overtime = await (async () => {
       // We call the admin employee overtime endpoint
       const resp = await import("@/services/api").then((m) =>
         m.default.get(`/admin/employees/${s.userId}/overtime`, {
@@ -207,10 +231,11 @@ async function loadDetail(s: MonthlySettlementDto) {
       );
       return resp.data as OvertimeResultDto;
     })();
+    if (!isOutdated()) detailOvertime.value = overtime;
   } catch {
-    detailOvertime.value = null;
+    // Without the breakdown the settlement itself can still be reviewed
   } finally {
-    loadingDetail.value = false;
+    if (!isOutdated()) loadingDetail.value = false;
   }
 }
 
@@ -224,11 +249,12 @@ async function loadCorrections(s: MonthlySettlementDto) {
   const monthStart = `${s.year}-${String(s.month).padStart(2, "0")}-01`;
   try {
     const all = await adminService.getTimeBankAdjustments(s.userId);
+    if (selected.value?.id !== s.id) return;
     corrections.value = all
       .filter((a) => !a.sourceSettlementId && a.effectiveDate >= monthStart)
       .sort((a, b) => a.effectiveDate.localeCompare(b.effectiveDate));
   } catch {
-    corrections.value = [];
+    if (selected.value?.id === s.id) corrections.value = [];
   }
 }
 
@@ -249,6 +275,8 @@ async function removeCorrection(a: TimeBankAdjustment) {
   try {
     await adminService.deleteTimeBankAdjustment(a.id);
     toast.success("Correction removed");
+    // Unless another employee was opened in the meantime
+    if (selected.value?.id !== s.id) return;
     removingCorrectionId.value = null;
     await loadDetail(s);
   } catch (err) {
@@ -270,6 +298,7 @@ async function reopenSettlement() {
     const updated = await settlementService.reopen(s.id);
     replaceSettlement(updated);
     toast.success("Settlement reopened and recalculated");
+    if (selected.value?.id !== s.id) return;
     confirmingReopen.value = false;
     await loadDetail(updated);
   } catch (err) {
@@ -281,29 +310,36 @@ async function reopenSettlement() {
 
 // ─── Confirm ─────────────────────────────────────────────────────────────────
 
+const canConfirm = computed(
+  () => !confirming.value && !loadingDetail.value && !busy.value && allocationValid.value
+);
+
 async function confirmSettlement() {
-  if (!selected.value || !allocationValid.value) return;
+  const s = selected.value;
+  if (!s || !canConfirm.value) return;
   confirming.value = true;
   try {
-    await settlementService.confirm(selected.value.id, {
+    await settlementService.confirm(s.id, {
+      balanceHours: s.netBalanceHours,
       paidOutHours: payOutHours.value,
       carryForwardHours: carrySigned.value,
       notes: confirmNotes.value.trim() || undefined,
     });
-    toast.success(`Settlement confirmed for ${selected.value.employeeName}`);
-    detailOpen.value = false;
-    selected.value = null;
+    toast.success(`Settlement confirmed for ${s.employeeName}`);
+    // Unless another employee was opened in the meantime
+    if (selected.value?.id === s.id) {
+      detailOpen.value = false;
+      selected.value = null;
+    }
     await load();
   } catch (err: unknown) {
-    const anyErr = err as Record<string, unknown>;
-    const data =
-      (anyErr?.response as Record<string, unknown>)?.data as Record<string, unknown> | undefined;
-    if (data?.code === "SETTLEMENT_BLOCKED") {
-      const blockers = (data.blockers as Array<{ description: string }>) ?? [];
-      const msgs = blockers.map((b) => b.description).join("; ");
-      toast.error(`Cannot confirm: ${msgs}`);
+    const blocked = getCodedError<{ blockers: { description: string }[] }>(err, "SETTLEMENT_BLOCKED");
+    if (blocked) {
+      toast.error(`Cannot confirm: ${blocked.blockers.map((b) => b.description).join("; ")}`);
     } else {
       toast.error(extractApiError(err, "Failed to confirm settlement"));
+      // Show the new numbers, unless another employee was opened in the meantime
+      if (getCodedError(err, "SETTLEMENT_CHANGED") && selected.value?.id === s.id) await loadDetail(s);
     }
   } finally {
     confirming.value = false;
@@ -437,6 +473,10 @@ onMounted(load);
               <!-- Employee -->
               <TableCell class="font-medium text-slate-900 dark:text-slate-100">
                 {{ s.employeeName }}
+                <span
+                  v-if="s.employeeIsDisabled"
+                  class="ml-1.5 inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-semibold bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300"
+                >Disabled</span>
               </TableCell>
 
               <!-- Net balance -->
@@ -718,6 +758,10 @@ onMounted(load);
                 </Tooltip>
               </TooltipProvider>
             </div>
+            <p v-if="selected.employeeIsDisabled" class="text-xs text-slate-600 dark:text-slate-400">
+              This account is disabled. Days after the last logged day don't count. Hours you carry over or
+              deduct come back in a settlement for next month.
+            </p>
             <div class="grid grid-cols-3 gap-3">
               <div class="space-y-1.5">
                 <Label class="text-xs text-slate-500">Pay out (h)</Label>
@@ -805,7 +849,7 @@ onMounted(load);
         <Button variant="outline" @click="detailOpen = false">Close</Button>
         <Button
           v-if="selected?.status !== 'Settled'"
-          :disabled="confirming || !allocationValid"
+          :disabled="!canConfirm"
           @click="confirmSettlement"
         >
           <Loader2Icon v-if="confirming" class="size-4 animate-spin" />

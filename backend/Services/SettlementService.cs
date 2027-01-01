@@ -4,6 +4,7 @@ using AutoMapper.QueryableExtensions;
 using Microsoft.EntityFrameworkCore;
 using TimeManagementBackend.Data;
 using TimeManagementBackend.Exceptions;
+using TimeManagementBackend.Helpers;
 using TimeManagementBackend.Models;
 using TimeManagementBackend.Models.DTOs;
 
@@ -17,10 +18,21 @@ public class SettlementService(
     IMapper mapper,
     ILogger<SettlementService> logger) : ISettlementService
 {
+    private const string AlreadyConfirmedMessage = "This settlement has already been confirmed and is read-only.";
+
     public async Task GenerateForAllEmployeesAsync(int year, int month, CancellationToken ct = default)
     {
+        var from = new DateOnly(year, month, 1);
+        var to = from.AddMonths(1).AddDays(-1);
+
+        // Somebody who left still has to be paid for the last month, so a disabled employee gets a
+        // settlement as long as there is something to settle: hours, a correction or a carry-over.
         var employees = await db.Users
-            .Where(u => u.Role == UserRole.Employee && !u.IsDisabled)
+            .Where(u => u.Role == UserRole.Employee &&
+                        (!u.IsDisabled ||
+                         db.WorkSessions.Any(s => s.UserId == u.Id && s.Date >= from && s.Date <= to) ||
+                         db.TimeBankAdjustments.Any(a => a.UserId == u.Id && a.EffectiveDate >= from && a.EffectiveDate <= to) ||
+                         db.MonthlySettlements.Any(s => s.UserId == u.Id && s.Year == year && s.Month == month)))
             .Select(u => u.Id)
             .ToListAsync(ct);
 
@@ -154,7 +166,7 @@ public class SettlementService(
             ?? throw new ResourceNotFoundException("Settlement not found.");
 
         if (settlement.Status == SettlementStatus.Settled)
-            throw new ValidationException("This settlement has already been confirmed and is read-only.");
+            throw new ValidationException(AlreadyConfirmedMessage);
 
         // Check for unresolved sessions in the settlement month
         var from = new DateOnly(settlement.Year, settlement.Month, 1);
@@ -198,7 +210,25 @@ public class SettlementService(
         if (blockers.Count > 0)
             throw new SettlementBlockedException(blockers);
 
+        // Hours, leave or corrections can change while the settlement is being reviewed. Those hours
+        // would be paid wrongly without anybody noticing, so the admin has to look again.
+        var reviewedBalance = dto.BalanceHours ?? settlement.NetBalanceHours;
+        await RecalculateAsync(settlement, ct);
+        if (settlement.NetBalanceHours != reviewedBalance)
+        {
+            await db.SaveChangesAsync(ct);
+            throw new SettlementChangedException(
+                $"The balance of this month changed from {FormatHours(reviewedBalance)} to " +
+                $"{FormatHours(settlement.NetBalanceHours)} in the meantime. Check the hours and confirm again.");
+        }
+
         var (paidOut, carried) = ValidateAllocation(dto);
+
+        // The carry-over would change a month whose numbers are final (same rule as reopening).
+        var next = from.AddMonths(1);
+        if (carried != 0 && await SettlementLockHelper.IsMonthSettledAsync(db, settlement.UserId, next, ct))
+            throw new ValidationException(
+                $"The {next:yyyy-MM} settlement is already confirmed, so no hours can be carried over to it. Reopen that one first.");
 
         settlement.PaidOutHours = paidOut;
         settlement.CarriedForwardHours = carried;
@@ -224,11 +254,26 @@ public class SettlementService(
             });
         }
 
-        await db.SaveChangesAsync(ct);
+        // Claimed in one statement: two confirmations at the same moment could otherwise both be
+        // saved, with the hours paid out by one and carried over by the other.
+        await using (var tx = await db.Database.BeginTransactionAsync(ct))
+        {
+            var claimed = await db.MonthlySettlements
+                .Where(s => s.Id == id && s.Status == SettlementStatus.PendingReview)
+                .ExecuteUpdateAsync(u => u.SetProperty(s => s.Status, SettlementStatus.Settled), ct);
+            if (claimed == 0) throw new ValidationException(AlreadyConfirmedMessage);
+
+            await db.SaveChangesAsync(ct);
+            await tx.CommitAsync(ct);
+        }
 
         // Next month's balance opens with this carry-over; refresh it if it was generated already.
         // The confirmation is saved by now, so a failure here must not turn it into an error.
-        try { await RecalculateNextMonthAsync(settlement, ct); }
+        try
+        {
+            await RecalculateNextMonthAsync(settlement, ct);
+            await GenerateSkippedNextMonthAsync(settlement, ct);
+        }
         catch (Exception ex) { logger.LogError(ex, "Failed to recalculate the settlement after {Id}.", id); }
 
         var msg = BuildEmployeeMessage(settlement, paidOut, carried);
@@ -322,6 +367,19 @@ public class SettlementService(
 
         await RecalculateAsync(nextPending, ct);
         await db.SaveChangesAsync(ct);
+    }
+
+    /// <summary>
+    /// Somebody who left only gets a settlement for a month with something to settle. When the month
+    /// after this one is already over, it was skipped for that reason, so hours carried over to it
+    /// now would never be settled. (A month that isn't over yet gets its settlement on the 1st.)
+    /// </summary>
+    private async Task GenerateSkippedNextMonthAsync(MonthlySettlement settlement, CancellationToken ct)
+    {
+        var next = new DateOnly(settlement.Year, settlement.Month, 1).AddMonths(1);
+        var isOver = next.AddMonths(1) <= TimeCalculationHelper.BusinessDate(DateTimeOffset.UtcNow);
+        if (settlement.User.IsDisabled && settlement.CarriedForwardHours != 0 && isOver)
+            await GenerateForEmployeeAsync(settlement.UserId, next.Year, next.Month, ct);
     }
 
     /// <summary>

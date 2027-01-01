@@ -1,10 +1,12 @@
 <script setup lang="ts">
 import { ref, computed, onMounted } from "vue";
+import { useAuth } from "@/composables/useAuth";
 import { formatHours } from "@/lib/hours";
 import { useRouter } from "vue-router";
 import { adminService, type Employee } from "../../services/adminService";
 import { inviteService, type Invite } from "../../services/inviteService";
 import { useAppToast } from "@/composables/useAppToast";
+import { useApiCall } from "@/composables/useApiCall";
 import { useConfirmDialog } from "@/composables/useConfirmDialog";
 import { extractApiError } from "@/utils/apiError";
 import {
@@ -29,18 +31,16 @@ import {
   Trash2Icon,
 } from "lucide-vue-next";
 
+const { currentUser } = useAuth();
 const toast = useAppToast();
 const router = useRouter();
 const { confirm } = useConfirmDialog();
 const employees = ref<Employee[]>([]);
-const loading = ref(false);
 
 const pendingInvites = ref<Invite[]>([]);
-const invitesLoading = ref(false);
 
 const showInviteForm = ref(false);
 const inviteEmail = ref("");
-const inviteLoading = ref(false);
 
 const activeEmployees = computed(() => employees.value.filter((e) => !e.isDisabled));
 const disabledEmployees = computed(() => employees.value.filter((e) => e.isDisabled));
@@ -55,37 +55,29 @@ function formatExpiresAt(isoString: string): string {
   return d.toLocaleDateString(undefined, { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
 }
 
-onMounted(async () => {
-  loading.value = true;
-  invitesLoading.value = true;
-  try {
+const { execute: load, loading } = useApiCall(
+  async () => {
     [employees.value, pendingInvites.value] = await Promise.all([
       adminService.getEmployees(),
       inviteService.getPendingInvites(),
     ]);
-  } catch {
-    toast.error("Failed to load employees");
-  } finally {
-    loading.value = false;
-    invitesLoading.value = false;
-  }
-});
+  },
+  { errorToast: true, errorFallback: "Failed to load employees" }
+);
 
-async function sendInvite() {
-  if (!inviteEmail.value.trim()) return;
-  inviteLoading.value = true;
-  try {
+onMounted(load);
+
+const { execute: sendInvite, loading: inviteLoading } = useApiCall(
+  async () => {
+    if (!inviteEmail.value.trim()) return;
     const invite = await inviteService.createInvite(inviteEmail.value.trim());
     pendingInvites.value.unshift(invite);
     inviteEmail.value = "";
     showInviteForm.value = false;
     toast.success("Invitation sent");
-  } catch (err) {
-    toast.error(extractApiError(err, "Failed to send invite"));
-  } finally {
-    inviteLoading.value = false;
-  }
-}
+  },
+  { errorToast: true, errorFallback: "Failed to send invite" }
+);
 
 async function cancelInvite(invite: Invite) {
   try {
@@ -100,7 +92,7 @@ async function cancelInvite(invite: Invite) {
 function disableEmployee(emp: Employee) {
   confirm({
     title: "Disable employee",
-    message: `This will revoke ${emp.fullName}'s access immediately. Their time log history will be preserved. You can re-enable their account at any time.`,
+    message: `This will revoke ${emp.fullName}'s access immediately. Their time log history will be preserved, and their last month is settled up to their last logged day. You can re-enable their account at any time.`,
     confirmLabel: "Disable",
     variant: "destructive",
     onConfirm: async () => {
@@ -264,6 +256,7 @@ function deleteEmployee(emp: Employee) {
                 <TableCell class="text-right w-20">
                   <div class="flex items-center justify-end gap-1">
                     <button
+                      v-if="employee.id !== currentUser?.id"
                       class="p-1.5 rounded hover:bg-destructive/10 text-slate-400 hover:text-destructive transition-colors cursor-pointer opacity-0 group-hover:opacity-100"
                       title="Disable employee"
                       @click.stop="disableEmployee(employee)"
@@ -340,14 +333,14 @@ function deleteEmployee(emp: Employee) {
       </div>
 
       <!-- Pending invitations section -->
-      <div v-if="invitesLoading || pendingInvites.length > 0">
+      <div v-if="loading || pendingInvites.length > 0">
         <div class="mb-4">
           <h2 class="text-base font-semibold text-slate-900 dark:text-slate-100">Pending invitations</h2>
           <p class="text-sm text-slate-500 dark:text-slate-400 mt-0.5">Invites expire 48 hours after being sent</p>
         </div>
 
         <div class="card overflow-hidden">
-          <div v-if="invitesLoading" class="divide-y divide-slate-100 dark:divide-slate-800">
+          <div v-if="loading" class="divide-y divide-slate-100 dark:divide-slate-800">
             <div v-for="i in 2" :key="i" class="flex items-center gap-4 px-4 py-3.5">
               <div class="h-3 bg-slate-200 dark:bg-slate-700 rounded w-48 animate-pulse" />
               <div class="h-3 bg-slate-200 dark:bg-slate-700 rounded w-32 animate-pulse" />

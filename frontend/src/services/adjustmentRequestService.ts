@@ -49,6 +49,24 @@ export interface CreateAdjustmentRequestPayload {
   reason: string;
 }
 
+/** A session as it is logged now; still running when it has no clock-out. */
+export interface LoggedSession {
+  clockIn: string;
+  clockOut: string | null;
+  breaks: { breakStart: string; breakEnd: string | null }[];
+}
+
+/** A pending request as shown on the page behind the emailed link. */
+export interface AdjustmentApprovalPreview {
+  employeeName: string;
+  date: string; // "yyyy-MM-dd"
+  /** The day as it is logged now, which approving replaces. */
+  loggedSessions: LoggedSession[];
+  desiredDaySnapshot: DesiredDaySnapshot;
+  reason: string;
+  requestedAt: string;
+}
+
 export const adjustmentRequestService = {
   create(payload: CreateAdjustmentRequestPayload): Promise<AdjustmentRequest> {
     return api.post("/timeadjustmentrequests", payload).then((r) => r.data);
@@ -68,6 +86,15 @@ export const adjustmentRequestService = {
 
   reject(id: number): Promise<void> {
     return api.post(`/timeadjustmentrequests/${id}/reject`).then(() => undefined);
+  },
+
+  /** The request behind an emailed link. The token goes in the body, never in a URL. */
+  previewByToken(token: string): Promise<AdjustmentApprovalPreview> {
+    return api.post("/timeadjustmentrequests/email-approval/preview", { token }).then((r) => r.data);
+  },
+
+  approveByToken(token: string): Promise<void> {
+    return api.post("/timeadjustmentrequests/email-approval", { token }).then(() => undefined);
   },
 
   /** Admin: replace an employee's sessions for one day directly, without a request. */
