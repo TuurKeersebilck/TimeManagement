@@ -8,6 +8,8 @@ export interface MonthlySettlementDto {
   id: number;
   userId: string;
   employeeName: string;
+  /** The account is disabled, so normally there is no next month to carry hours to. */
+  employeeIsDisabled: boolean;
   year: number;
   month: number;
   netBalanceHours: number;

@@ -41,6 +41,7 @@ const settlement = (id: number, employeeName: string, netBalanceHours: number) =
   id,
   userId: `user${id}`,
   employeeName,
+  employeeIsDisabled: false,
   year: 2026,
   month: 11,
   netBalanceHours,
@@ -128,6 +129,22 @@ describe("confirming a settlement", () => {
     expect(hours(wrapper)).toEqual(["", "", "19.5"]);
     await button(wrapper, "Confirm settlement").trigger("click");
     expect(settlements.confirm).toHaveBeenCalledWith(2, { balanceHours: -19.5, paidOutHours: 0, carryForwardHours: -19.5, notes: undefined });
+  });
+
+  it("doesn't suggest a deduction next month for somebody who left", async () => {
+    const left = { ...EMMA, employeeIsDisabled: true };
+    settlements.getAll.mockResolvedValue([DIRK, left]);
+    settlements.recalculate.mockResolvedValue(left);
+    const wrapper = await render();
+    expect(wrapper.findAll("tr").filter((r) => r.text().includes("Disabled"))).toHaveLength(1);
+
+    await review(wrapper, "Emma");
+
+    expect(wrapper.get(".dialog").text()).toContain("This account is disabled");
+    expect(hours(wrapper)).toEqual(["", "", ""]);
+    settlements.recalculate.mockResolvedValue({ ...left, netBalanceHours: 2 });
+    await review(wrapper, "Emma");
+    expect(hours(wrapper)).toEqual(["2", "", ""]); // overtime is still paid out
   });
 
   it("loads the new hours when the balance changed during the review", async () => {

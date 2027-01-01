@@ -92,7 +92,7 @@ async function cancelInvite(invite: Invite) {
 function disableEmployee(emp: Employee) {
   confirm({
     title: "Disable employee",
-    message: `This will revoke ${emp.fullName}'s access immediately. Their time log history will be preserved. You can re-enable their account at any time.`,
+    message: `This will revoke ${emp.fullName}'s access immediately. Their time log history will be preserved, and their last month is settled up to their last logged day. You can re-enable their account at any time.`,
     confirmLabel: "Disable",
     variant: "destructive",
     onConfirm: async () => {

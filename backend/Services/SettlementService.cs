@@ -20,8 +20,17 @@ public class SettlementService(
 {
     public async Task GenerateForAllEmployeesAsync(int year, int month, CancellationToken ct = default)
     {
+        var from = new DateOnly(year, month, 1);
+        var to = from.AddMonths(1).AddDays(-1);
+
+        // Somebody who left still has to be paid for the last month, so a disabled employee gets a
+        // settlement as long as there is something to settle: hours, a correction or a carry-over.
         var employees = await db.Users
-            .Where(u => u.Role == UserRole.Employee && !u.IsDisabled)
+            .Where(u => u.Role == UserRole.Employee &&
+                        (!u.IsDisabled ||
+                         db.WorkSessions.Any(s => s.UserId == u.Id && s.Date >= from && s.Date <= to) ||
+                         db.TimeBankAdjustments.Any(a => a.UserId == u.Id && a.EffectiveDate >= from && a.EffectiveDate <= to) ||
+                         db.MonthlySettlements.Any(s => s.UserId == u.Id && s.Year == year && s.Month == month)))
             .Select(u => u.Id)
             .ToListAsync(ct);
 

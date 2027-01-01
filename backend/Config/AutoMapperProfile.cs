@@ -26,6 +26,8 @@ public class AutoMapperProfile : Profile
         CreateMap<MonthlySettlement, MonthlySettlementDto>()
             .ForMember(d => d.EmployeeName, opt => opt.MapFrom(
                 s => s.User != null ? s.User.FullName : ""))
+            .ForMember(d => d.EmployeeIsDisabled, opt => opt.MapFrom(
+                s => s.User != null && s.User.IsDisabled))
             .ForMember(d => d.ReviewedByName, opt => opt.MapFrom(
                 s => s.ReviewedByUser != null ? s.ReviewedByUser.FullName : null));
     }

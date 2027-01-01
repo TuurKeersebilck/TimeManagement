@@ -56,9 +56,65 @@ public class SettlementServiceTests(PostgresFixture fixture) : DatabaseTestBase(
     }
 
     [Fact]
-    public async Task Generate_SkipsDisabledEmployees()
+    public async Task Generate_SettlesTheLastMonthOfSomebodyWhoLeft_UntilTheLastDay()
     {
-        Db.AddUser("Dana Departed", isDisabled: true);
+        var left = Db.AddUser("Dana Departed", isDisabled: true);
+        await Db.SaveChangesAsync();
+        await Db.SetGlobalScheduleAsync((DayOfWeek.Monday, 8m));
+        // Ten hours on Monday the 2nd; the Mondays after that aren't missed days.
+        Db.AddClosedSession(left.Id, new DateOnly(2026, 3, 2), TimeSpan.FromHours(8), TimeSpan.FromHours(18));
+        await Db.SaveChangesAsync();
+
+        await NewService().GenerateForAllEmployeesAsync(2026, 3);
+        await NewService().GenerateForAllEmployeesAsync(2026, 4); // nothing left to settle
+
+        var settlement = Assert.Single(await NewContext().MonthlySettlements.ToListAsync());
+        Assert.Equal((left.Id, 3, 2m), (settlement.UserId, settlement.Month, settlement.NetBalanceHours));
+        Assert.True(Assert.Single(await NewService().GetSettlementsAsync(2026, 3)).EmployeeIsDisabled);
+    }
+
+    [Fact]
+    public async Task Generate_KeepsHoursThatWereCarriedOverForSomebodyWhoLeft()
+    {
+        var left = Db.AddUser("Dana Departed", isDisabled: true);
+        var admin = Db.AddUser("Adam Admin", UserRole.Admin);
+        await Db.SaveChangesAsync();
+        await Db.SetGlobalScheduleAsync((DayOfWeek.Monday, 8m));
+        Db.AddClosedSession(left.Id, new DateOnly(2026, 3, 2), TimeSpan.FromHours(8), TimeSpan.FromHours(18));
+        await Db.SaveChangesAsync();
+        await NewService().GenerateForAllEmployeesAsync(2026, 3);
+        var march = await NewContext().MonthlySettlements.SingleAsync();
+        await NewService().ConfirmAsync(march.Id, new ConfirmSettlementDto { PaidOutHours = 0.5m, CarryForwardHours = 1.5m }, admin.Id);
+
+        await NewService().GenerateForAllEmployeesAsync(2026, 4);
+
+        Assert.Equal(1.5m, (await NewContext().MonthlySettlements.SingleAsync(s => s.Month == 4)).NetBalanceHours);
+    }
+
+    [Fact]
+    public async Task Generate_DropsTheMissedDaysOnceSomebodyWhoLeftIsDisabled()
+    {
+        var left = Db.AddUser("Dana Departed");
+        await Db.SaveChangesAsync();
+        await Db.SetGlobalScheduleAsync((DayOfWeek.Monday, 8m));
+        Db.AddClosedSession(left.Id, new DateOnly(2026, 2, 23), TimeSpan.FromHours(8), TimeSpan.FromHours(16));
+        await Db.SaveChangesAsync();
+        await NewService().GenerateForAllEmployeesAsync(2026, 3);
+        Assert.Equal(-40m, (await NewContext().MonthlySettlements.SingleAsync()).NetBalanceHours); // five Mondays
+
+        left.IsDisabled = true;
+        await Db.SaveChangesAsync();
+        await NewService().GenerateForAllEmployeesAsync(2026, 3);
+
+        Assert.Equal(0m, (await NewContext().MonthlySettlements.SingleAsync()).NetBalanceHours);
+    }
+
+    [Fact]
+    public async Task Generate_SkipsDisabledEmployeesWithNothingToSettle()
+    {
+        var left = Db.AddUser("Dana Departed", isDisabled: true);
+        await Db.SaveChangesAsync();
+        Db.AddClosedSession(left.Id, new DateOnly(2026, 2, 27), TimeSpan.FromHours(9), TimeSpan.FromHours(17));
         await Db.SaveChangesAsync();
 
         await NewService().GenerateForAllEmployeesAsync(2026, 3);
