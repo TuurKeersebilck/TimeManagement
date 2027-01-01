@@ -108,7 +108,7 @@ describe("confirming a settlement", () => {
 
     await button(wrapper, "Confirm settlement").trigger("click");
 
-    expect(settlements.confirm).toHaveBeenCalledWith(1, { paidOutHours: 4.5, carryForwardHours: 0, notes: undefined });
+    expect(settlements.confirm).toHaveBeenCalledWith(1, { balanceHours: 4.5, paidOutHours: 4.5, carryForwardHours: 0, notes: undefined });
   });
 
   it("waits until the employee has loaded, so nobody gets the hours of the one before", async () => {
@@ -127,7 +127,25 @@ describe("confirming a settlement", () => {
     await flushPromises();
     expect(hours(wrapper)).toEqual(["", "", "19.5"]);
     await button(wrapper, "Confirm settlement").trigger("click");
-    expect(settlements.confirm).toHaveBeenCalledWith(2, { paidOutHours: 0, carryForwardHours: -19.5, notes: undefined });
+    expect(settlements.confirm).toHaveBeenCalledWith(2, { balanceHours: -19.5, paidOutHours: 0, carryForwardHours: -19.5, notes: undefined });
+  });
+
+  it("loads the new hours when the balance changed during the review", async () => {
+    const wrapper = await render();
+    await review(wrapper, "Dirk");
+    settlements.confirm.mockRejectedValueOnce({
+      response: { data: { code: "SETTLEMENT_CHANGED", message: "The balance changed from 4.5h to 3h" } },
+    });
+    settlements.recalculate.mockResolvedValue({ ...DIRK, netBalanceHours: 3 });
+
+    await button(wrapper, "Confirm settlement").trigger("click");
+    await flushPromises();
+
+    expect(toast.success).not.toHaveBeenCalled();
+    expect(toast.error).toHaveBeenCalledWith(expect.stringContaining("from 4.5h to 3h"));
+    expect(hours(wrapper)).toEqual(["3", "", ""]);
+    await button(wrapper, "Confirm settlement").trigger("click");
+    expect(settlements.confirm).toHaveBeenLastCalledWith(1, { balanceHours: 3, paidOutHours: 3, carryForwardHours: 0, notes: undefined });
   });
 
   it("ignores a late answer for an employee that was opened before", async () => {
@@ -143,7 +161,7 @@ describe("confirming a settlement", () => {
 
     expect(hours(wrapper)).toEqual(["", "", "20"]);
     await button(wrapper, "Confirm settlement").trigger("click");
-    expect(settlements.confirm).toHaveBeenCalledWith(2, { paidOutHours: 0, carryForwardHours: -20, notes: undefined });
+    expect(settlements.confirm).toHaveBeenCalledWith(2, { balanceHours: -20, paidOutHours: 0, carryForwardHours: -20, notes: undefined });
   });
 
   it("keeps the employee on the screen when reopening another one finishes later", async () => {
@@ -164,7 +182,7 @@ describe("confirming a settlement", () => {
     expect(settlements.recalculate).not.toHaveBeenCalled();
     expect(hours(wrapper)).toEqual(["", "", "20"]);
     await button(wrapper, "Confirm settlement").trigger("click");
-    expect(settlements.confirm).toHaveBeenCalledWith(2, { paidOutHours: 0, carryForwardHours: -20, notes: undefined });
+    expect(settlements.confirm).toHaveBeenCalledWith(2, { balanceHours: -20, paidOutHours: 0, carryForwardHours: -20, notes: undefined });
   });
 
   it("says so when it can only show the saved numbers", async () => {

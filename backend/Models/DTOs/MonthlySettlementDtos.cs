@@ -33,6 +33,10 @@ public class ConfirmSettlementDto
 {
     public decimal PaidOutHours { get; set; }
     public decimal CarryForwardHours { get; set; }
+
+    /// <summary>The balance the admin saw. If the month has another balance by now, nothing is confirmed.</summary>
+    public decimal? BalanceHours { get; set; }
+
     public string? Notes { get; set; }
 }
 

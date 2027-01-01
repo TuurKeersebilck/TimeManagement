@@ -30,6 +30,8 @@ export interface BlockerDto {
 }
 
 export interface ConfirmSettlementPayload {
+  /** The balance on the screen; the server refuses (SETTLEMENT_CHANGED) when it's another one by now. */
+  balanceHours: number;
   /** Overtime hours paid out via payroll. Must be 0 for a deficit month. */
   paidOutHours: number;
   /**

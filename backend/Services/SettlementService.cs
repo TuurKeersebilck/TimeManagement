@@ -199,6 +199,18 @@ public class SettlementService(
         if (blockers.Count > 0)
             throw new SettlementBlockedException(blockers);
 
+        // Hours, leave or corrections can change while the settlement is being reviewed. Those hours
+        // would be paid wrongly without anybody noticing, so the admin has to look again.
+        var reviewedBalance = dto.BalanceHours ?? settlement.NetBalanceHours;
+        await RecalculateAsync(settlement, ct);
+        if (settlement.NetBalanceHours != reviewedBalance)
+        {
+            await db.SaveChangesAsync(ct);
+            throw new SettlementChangedException(
+                $"The balance of this month changed from {FormatHours(reviewedBalance)} to " +
+                $"{FormatHours(settlement.NetBalanceHours)} in the meantime. Check the hours and confirm again.");
+        }
+
         var (paidOut, carried) = ValidateAllocation(dto);
 
         // The carry-over would change a month whose numbers are final (same rule as reopening).
