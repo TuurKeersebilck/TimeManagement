@@ -16,7 +16,7 @@ import {
 } from "@/services/adjustmentRequestService";
 import { vacationService, type VacationDay } from "@/services/vacationService";
 import { holidayService, type PublicHoliday, type DayOfWeek } from "@/services/holidayService";
-import { startOfWeek, toLocalDateStr, weekdayIndex } from "@/lib/dates";
+import { isWeekendDate, startOfWeek, toLocalDateStr, weekdayIndex } from "@/lib/dates";
 import { getCodedError } from "@/utils/apiError";
 import { useClockEventsStore } from "@/composables/useClockEventsStore";
 import { useAppToast } from "@/composables/useAppToast";
@@ -274,7 +274,10 @@ const completedBreakSecondsToday = computed<number>(() => {
 });
 
 const breakRemainingSeconds = computed<number | null>(() => {
-  const minimum = isHalfDayVacation.value ? null : schedule.value?.minimumBreakMinutes;
+  // Same rule as the server: no minimum in the weekend or on a half day of leave
+  const date = today.value?.openSession?.date;
+  const noMinimum = isHalfDayVacation.value || (!!date && isWeekendDate(date));
+  const minimum = noMinimum ? null : schedule.value?.minimumBreakMinutes;
   if (!minimum || !isOnBreak.value) return null;
   return breakSecondsRemaining({
     minimumMinutes: minimum,

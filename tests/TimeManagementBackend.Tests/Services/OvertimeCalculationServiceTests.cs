@@ -156,6 +156,29 @@ public class OvertimeCalculationServiceTests(PostgresFixture fixture) : Database
     }
 
     [Fact]
+    public async Task TheWeekend_HasNoMinimumBreak_ButALoggedBreakStillCounts()
+    {
+        var user = await ArrangeMondayOnlyScheduleAsync(minimumBreakMinutes: 30);
+        var saturday = Monday.AddDays(5);
+        Db.AddClosedSession(user.Id, saturday.AddDays(-1), TimeSpan.FromHours(10), TimeSpan.FromHours(12));
+        Db.AddClosedSession(user.Id, saturday, TimeSpan.FromHours(10), TimeSpan.FromHours(12));
+        Db.AddClosedSession(user.Id, saturday.AddDays(1), TimeSpan.FromHours(10), TimeSpan.FromHours(14),
+            aBreak: (TimeSpan.FromHours(12), new TimeSpan(12, 10, 0)));
+        await Db.SaveChangesAsync();
+
+        var result = await NewService().CalculateAsync(user.Id, 2026, 3);
+
+        Assert.Equal(1.5m, Day(result, saturday.AddDays(-1)).WorkedHours); // Friday
+        var worked = Day(result, saturday);
+        Assert.Equal(2m, worked.WorkedHours);
+        Assert.Equal(2m, worked.FlexDelta); // all of it is overtime
+        Assert.Null(worked.BreakAutoDeductedMinutes);
+        var sunday = Day(result, saturday.AddDays(1));
+        Assert.Equal(3.83m, sunday.WorkedHours); // only the 10 minutes that were taken
+        Assert.Null(sunday.BreakAutoDeductedMinutes);
+    }
+
+    [Fact]
     public async Task NoMinimumConfigured_DeductsNothing()
     {
         var user = await ArrangeMondayOnlyScheduleAsync();

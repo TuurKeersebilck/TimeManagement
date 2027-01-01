@@ -133,7 +133,7 @@ public class OvertimeCalculationService(AppDbContext db, TimeProvider? clock = n
                 // inflate the flex balance.
                 (dayWorkedMinutes, breakAutoDeductedMinutes) = TimeCalculationHelper.CalculateDayWorkedMinutes(
                     daySessions,
-                    TimeCalculationHelper.MinimumBreakOnDay(minimumBreakMinutes, vacationTotalByDate.GetValueOrDefault(date)));
+                    TimeCalculationHelper.MinimumBreakOnDay(minimumBreakMinutes, date, vacationTotalByDate.GetValueOrDefault(date)));
             }
 
             var flexDeltaMinutes = dayWorkedMinutes - targetMinutes;

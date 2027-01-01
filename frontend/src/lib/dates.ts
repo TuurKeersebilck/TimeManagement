@@ -8,6 +8,11 @@ export function weekdayIndex(d: Date): number {
   return (d.getDay() + 6) % 7;
 }
 
+/** Whether a calendar date (yyyy-MM-dd) is a Saturday or Sunday. */
+export function isWeekendDate(isoDate: string): boolean {
+  return weekdayIndex(new Date(`${isoDate}T00:00:00`)) >= 5;
+}
+
 /** The Monday of the week `d` is in. */
 export function startOfWeek(d: Date): Date {
   return new Date(d.getFullYear(), d.getMonth(), d.getDate() - weekdayIndex(d));

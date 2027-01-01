@@ -110,6 +110,28 @@ public class AdminServiceTests(PostgresFixture fixture) : DatabaseTestBase(fixtu
     }
 
     [Fact]
+    public async Task TimeLogsWeeklyHoursAndPayroll_DeductNoMinimumBreakInTheWeekend()
+    {
+        var user = await ArrangeMondayOnlyEmployeeAsync();
+        Db.AddConfiguration(minimumBreakMinutes: 30);
+        var saturday = Monday.AddDays(5);
+        Db.AddClosedSession(user.Id, saturday, TimeSpan.FromHours(10), TimeSpan.FromHours(12));
+        // The weekly hours only look at recent weeks, so this one is relative to now.
+        var (weekStart, _) = TimeCalculationHelper.GetCurrentWeekBounds();
+        Db.AddClosedSession(user.Id, weekStart.AddDays(-2), TimeSpan.FromHours(10), TimeSpan.FromHours(12));
+        await Db.SaveChangesAsync();
+
+        var summary = (await NewService().GetAllDaySummariesAsync()).Single(s => s.Date == saturday);
+        var lastWeek = (await NewService().GetEmployeeWeeklySummaryAsync(user.Id, 2))
+            .Single(w => w.WeekStart == weekStart.AddDays(-7).ToString("yyyy-MM-dd"));
+
+        Assert.Equal(2.0, summary.TotalHours, 3);
+        Assert.Null(summary.BreakAutoDeductedMinutes);
+        Assert.Equal(2m, lastWeek.HoursLogged);
+        Assert.Contains("2026-03-07;Saturday;Emma Employee;2;2;;;No", Lines(await NewService().GeneratePayrollCsvAsync(2026, 3)));
+    }
+
+    [Fact]
     public async Task WeeklyHours_DeductNoMinimumBreakOnAHalfDayOfLeave()
     {
         var user = await ArrangeMondayOnlyEmployeeAsync();

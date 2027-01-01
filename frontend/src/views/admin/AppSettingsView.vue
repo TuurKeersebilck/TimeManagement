@@ -515,7 +515,7 @@ const formatDate = (iso: string) =>
           <div class="border-t border-slate-100 dark:border-slate-800 pt-5 mt-5">
             <p class="text-sm font-medium text-slate-900 dark:text-slate-100 mb-1">Minimum break duration</p>
             <p class="text-xs text-slate-500 dark:text-slate-400 mb-3">
-              Employees must wait this many minutes before they can end their break. Leave blank to disable. Does not apply on half-day vacation days. Can be overridden per employee.
+              Employees must wait this many minutes before they can end their break. Leave blank to disable. Does not apply in the weekend or on half-day vacation days. Can be overridden per employee.
             </p>
             <div class="flex items-end gap-3">
               <div class="space-y-1.5">

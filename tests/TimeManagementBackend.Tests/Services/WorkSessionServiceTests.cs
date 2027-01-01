@@ -420,15 +420,30 @@ public class WorkSessionServiceTests(PostgresFixture fixture) : DatabaseTestBase
         var user = await ArrangeUserAsync();
         Db.AddConfiguration(minimumBreakMinutes: 30);
         await Db.SaveChangesAsync();
-        await NewService().ClockInAsync(user.Id, new ClockInDto());
-        await NewService().StartBreakAsync(user.Id, new StartBreakDto());
+        await NewService(OnMonday).ClockInAsync(user.Id, new ClockInDto());
+        await NewService(OnMonday).StartBreakAsync(user.Id, new StartBreakDto());
 
         var ex = await Assert.ThrowsAsync<BreakTooShortException>(() =>
-            NewService().EndBreakAsync(user.Id, new EndBreakDto()));
+            NewService(OnMonday).EndBreakAsync(user.Id, new EndBreakDto()));
 
         Assert.Equal(30, ex.RequiredMinutes);
         Assert.Equal(0, ex.ElapsedMinutes);
         Assert.Null((await NewContext().BreakRecords.SingleAsync()).BreakEnd); // still running
+    }
+
+    [Fact]
+    public async Task EndBreak_HasNoMinimumInTheWeekend()
+    {
+        var user = await ArrangeUserAsync();
+        Db.AddConfiguration(minimumBreakMinutes: 30);
+        await Db.SaveChangesAsync();
+        var saturday = new FixedTimeProvider(Noon.AddDays(5));
+        await NewService(saturday).ClockInAsync(user.Id, new ClockInDto());
+        await NewService(saturday).StartBreakAsync(user.Id, new StartBreakDto());
+
+        await NewService(saturday).EndBreakAsync(user.Id, new EndBreakDto());
+
+        Assert.NotNull((await NewContext().BreakRecords.SingleAsync()).BreakEnd);
     }
 
     [Fact]
@@ -439,16 +454,19 @@ public class WorkSessionServiceTests(PostgresFixture fixture) : DatabaseTestBase
         Db.AddConfiguration(minimumBreakMinutes: 30);
         var type = Db.AddVacationType();
         await Db.SaveChangesAsync();
-        await NewService().ClockInAsync(user.Id, new ClockInDto());
-        await NewService().StartBreakAsync(user.Id, new StartBreakDto());
-        var today = (await NewContext().WorkSessions.SingleAsync()).Date;
-        Db.AddVacationDay(user.Id, type, today, 0.5m);
+        await NewService(OnMonday).ClockInAsync(user.Id, new ClockInDto());
+        await NewService(OnMonday).StartBreakAsync(user.Id, new StartBreakDto());
+        Db.AddVacationDay(user.Id, type, NoonDate, 0.5m);
         await Db.SaveChangesAsync();
 
-        await NewService().EndBreakAsync(user.Id, new EndBreakDto());
+        await NewService(OnMonday).EndBreakAsync(user.Id, new EndBreakDto());
 
         Assert.NotNull((await NewContext().BreakRecords.SingleAsync()).BreakEnd);
     }
+
+    // A Monday: the minimum break doesn't apply in the weekend, whatever day the suite runs.
+    private static readonly FixedTimeProvider OnMonday = new(Noon);
+    private static readonly DateOnly NoonDate = DateOnly.FromDateTime(Noon.UtcDateTime);
 
     private static BreakRecord EndedBreak(DateTimeOffset start, int minutes) => new()
     {
@@ -464,13 +482,13 @@ public class WorkSessionServiceTests(PostgresFixture fixture) : DatabaseTestBase
         // The minimum is per day: after a full lunch in a closed session, a later break can end at once.
         var user = await ArrangeUserAsync();
         Db.AddConfiguration(minimumBreakMinutes: 30);
-        var earlier = Db.AddClosedSession(user.Id, Today, HoursFromNow(-6), HoursFromNow(-5));
-        earlier.Breaks.Add(EndedBreak(NowToMinute().AddHours(-3), 30));
-        Db.AddOpenSession(user.Id, Today, HoursFromNow(-4));
+        var earlier = Db.AddClosedSession(user.Id, NoonDate, TimeSpan.FromHours(6), TimeSpan.FromHours(7));
+        earlier.Breaks.Add(EndedBreak(Noon.AddHours(-6), 30));
+        Db.AddOpenSession(user.Id, NoonDate, TimeSpan.FromHours(8));
         await Db.SaveChangesAsync();
-        await NewService().StartBreakAsync(user.Id, new StartBreakDto());
+        await NewService(OnMonday).StartBreakAsync(user.Id, new StartBreakDto());
 
-        await NewService().EndBreakAsync(user.Id, new EndBreakDto());
+        await NewService(OnMonday).EndBreakAsync(user.Id, new EndBreakDto());
 
         Assert.All(await NewContext().BreakRecords.ToListAsync(), b => Assert.NotNull(b.BreakEnd));
     }
@@ -480,13 +498,13 @@ public class WorkSessionServiceTests(PostgresFixture fixture) : DatabaseTestBase
     {
         var user = await ArrangeUserAsync();
         Db.AddConfiguration(minimumBreakMinutes: 30);
-        var session = Db.AddOpenSession(user.Id, Today, HoursFromNow(-4));
-        session.Breaks.Add(EndedBreak(NowToMinute().AddMinutes(-40), 20));
+        var session = Db.AddOpenSession(user.Id, NoonDate, TimeSpan.FromHours(8));
+        session.Breaks.Add(EndedBreak(Noon.AddMinutes(-40), 20));
         await Db.SaveChangesAsync();
-        await NewService().StartBreakAsync(user.Id, new StartBreakDto());
+        await NewService(OnMonday).StartBreakAsync(user.Id, new StartBreakDto());
 
         var ex = await Assert.ThrowsAsync<BreakTooShortException>(() =>
-            NewService().EndBreakAsync(user.Id, new EndBreakDto()));
+            NewService(OnMonday).EndBreakAsync(user.Id, new EndBreakDto()));
 
         Assert.Equal(20, ex.ElapsedMinutes); // 20 taken earlier + 0 now: 10 still to go
     }
@@ -496,17 +514,17 @@ public class WorkSessionServiceTests(PostgresFixture fixture) : DatabaseTestBase
     {
         var user = await ArrangeUserAsync();
         Db.AddConfiguration(minimumBreakMinutes: 30);
-        var invalidated = Db.AddClosedSession(user.Id, Today, HoursFromNow(-6), HoursFromNow(-5));
+        var invalidated = Db.AddClosedSession(user.Id, NoonDate, TimeSpan.FromHours(6), TimeSpan.FromHours(7));
         invalidated.Status = WorkSessionStatus.Invalidated;
-        invalidated.Breaks.Add(EndedBreak(NowToMinute().AddHours(-3), 30));
-        var yesterday = Db.AddClosedSession(user.Id, Today.AddDays(-1), TimeSpan.FromHours(8), TimeSpan.FromHours(17));
-        yesterday.Breaks.Add(EndedBreak(NowToMinute().AddDays(-1), 30));
-        Db.AddOpenSession(user.Id, Today, HoursFromNow(-4));
+        invalidated.Breaks.Add(EndedBreak(Noon.AddHours(-6), 30));
+        var yesterday = Db.AddClosedSession(user.Id, NoonDate.AddDays(-1), TimeSpan.FromHours(8), TimeSpan.FromHours(17));
+        yesterday.Breaks.Add(EndedBreak(Noon.AddDays(-1), 30));
+        Db.AddOpenSession(user.Id, NoonDate, TimeSpan.FromHours(8));
         await Db.SaveChangesAsync();
-        await NewService().StartBreakAsync(user.Id, new StartBreakDto());
+        await NewService(OnMonday).StartBreakAsync(user.Id, new StartBreakDto());
 
         var ex = await Assert.ThrowsAsync<BreakTooShortException>(() =>
-            NewService().EndBreakAsync(user.Id, new EndBreakDto()));
+            NewService(OnMonday).EndBreakAsync(user.Id, new EndBreakDto()));
 
         Assert.Equal(0, ex.ElapsedMinutes);
     }
@@ -794,6 +812,20 @@ public class WorkSessionServiceTests(PostgresFixture fixture) : DatabaseTestBase
         var summary = Assert.Single(await NewService().GetSummariesAsync(user.Id, date, date));
 
         Assert.Equal(8.0, summary.TotalWorkedHours, 3);
+    }
+
+    [Fact]
+    public async Task GetSummaries_DeductNoMinimumBreakInTheWeekend()
+    {
+        var user = await ArrangeUserAsync();
+        Db.AddConfiguration(minimumBreakMinutes: 30);
+        var saturday = new DateOnly(2026, 3, 7);
+        Db.AddClosedSession(user.Id, saturday, TimeSpan.FromHours(10), TimeSpan.FromHours(12));
+        await Db.SaveChangesAsync();
+
+        var summary = Assert.Single(await NewService().GetSummariesAsync(user.Id, saturday, saturday));
+
+        Assert.Equal(2.0, summary.TotalWorkedHours, 3);
     }
 
     [Theory]

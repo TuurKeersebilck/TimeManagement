@@ -79,7 +79,7 @@ function toggle(section: string) {
 
             <div class="space-y-1.5">
               <p class="text-xs font-semibold uppercase tracking-wider text-slate-400 dark:text-slate-500">Break minimum</p>
-              <p class="text-sm text-slate-600 dark:text-slate-400">If a minimum break duration is configured for your account, the End Break button stays disabled until that minimum is met. A live countdown in M:SS ticks down while you're on break; once it reaches zero the button unlocks and switches to showing the elapsed time.</p>
+              <p class="text-sm text-slate-600 dark:text-slate-400">If a minimum break duration is configured for your account, the End Break button stays disabled until that minimum is met. A live countdown in M:SS ticks down while you're on break; once it reaches zero the button unlocks and switches to showing the elapsed time. There is no minimum in the weekend.</p>
             </div>
 
             <div class="space-y-1.5">
@@ -363,7 +363,7 @@ function toggle(section: string) {
                 <p class="text-xs font-semibold uppercase tracking-wider text-slate-400 dark:text-slate-500">How the balance is calculated</p>
                 <ul class="text-sm text-slate-600 dark:text-slate-400 space-y-1 list-disc list-inside">
                   <li>Each day, hours worked are compared with that weekday's target (half a target on a half day of leave, none on full leave, holidays or weekends).</li>
-                  <li>If the breaks logged on a day add up to less than the minimum break, the missing minutes are deducted automatically (the whole minimum when no break was logged). Not on a half day of leave, which needs no break.</li>
+                  <li>If the breaks logged on a day add up to less than the minimum break, the missing minutes are deducted automatically (the whole minimum when no break was logged). Not in the weekend, and not on a half day of leave, which needs no break.</li>
                   <li>Today only counts against an employee once the day is over, so nobody starts the day a full day behind; hours beyond today's target count as soon as they clock out.</li>
                   <li>An employee counts from their first logged day, and a disabled employee until their last — so a mid-month start doesn't show up as missed days.</li>
                   <li>Flex adjustments (manual or carried over from a settlement) are added to the month they're dated in.</li>
