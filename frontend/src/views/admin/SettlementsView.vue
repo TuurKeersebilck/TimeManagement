@@ -174,12 +174,12 @@ async function generateSettlements() {
   }
 }
 
-// Sensible defaults: overtime months prefill a full pay-out, deficit months a full deduction —
-// both freely editable
+// Sensible defaults, freely editable: overtime months prefill a full pay-out, deficit months a full
+// deduction. Not for somebody who left: there's no next month to deduct it from.
 function prefillAllocation(s: MonthlySettlementDto) {
   payOutInput.value = s.netBalanceHours > 0 ? String(s.netBalanceHours) : "";
   carryOverInput.value = "";
-  deductInput.value = s.netBalanceHours < 0 ? String(-s.netBalanceHours) : "";
+  deductInput.value = s.netBalanceHours < 0 && !s.employeeIsDisabled ? String(-s.netBalanceHours) : "";
 }
 
 // Keeps the table row in step with the dialog after a recalculation or reopen
@@ -473,6 +473,10 @@ onMounted(load);
               <!-- Employee -->
               <TableCell class="font-medium text-slate-900 dark:text-slate-100">
                 {{ s.employeeName }}
+                <span
+                  v-if="s.employeeIsDisabled"
+                  class="ml-1.5 inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-semibold bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300"
+                >Disabled</span>
               </TableCell>
 
               <!-- Net balance -->
@@ -754,6 +758,10 @@ onMounted(load);
                 </Tooltip>
               </TooltipProvider>
             </div>
+            <p v-if="selected.employeeIsDisabled" class="text-xs text-slate-600 dark:text-slate-400">
+              This account is disabled. Days after the last logged day don't count. Hours you carry over or
+              deduct come back in a settlement for next month.
+            </p>
             <div class="grid grid-cols-3 gap-3">
               <div class="space-y-1.5">
                 <Label class="text-xs text-slate-500">Pay out (h)</Label>
