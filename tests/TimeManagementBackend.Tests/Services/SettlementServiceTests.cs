@@ -3,6 +3,7 @@ using Microsoft.Extensions.Logging.Abstractions;
 using NSubstitute;
 using NSubstitute.ExceptionExtensions;
 using TimeManagementBackend.Exceptions;
+using TimeManagementBackend.Helpers;
 using TimeManagementBackend.Models;
 using TimeManagementBackend.Models.DTOs;
 using TimeManagementBackend.Services;
@@ -433,6 +434,73 @@ public class SettlementServiceTests(PostgresFixture fixture) : DatabaseTestBase(
     }
 
     // ── Refusals ──────────────────────────────────────────────────────────────
+
+    [Fact]
+    public async Task Confirm_TwiceAtTheSameMoment_CountsTheHoursOnce()
+    {
+        var settlement = await ArrangePendingSettlementAsync(6m);
+        var admin = Db.AddUser("Adam Admin", UserRole.Admin);
+        await Db.SaveChangesAsync();
+
+        // Something else holds the settlement's row, so both confirmations below have read it as
+        // pending and are waiting to save when it lets go.
+        var holder = NewContext();
+        await using var transaction = await holder.Database.BeginTransactionAsync();
+        await holder.Database.ExecuteSqlAsync($"SELECT 1 FROM \"MonthlySettlements\" WHERE \"Id\" = {settlement.Id} FOR UPDATE");
+
+        var confirmations = new[]
+        {
+            new ConfirmSettlementDto { CarryForwardHours = 6m },
+            new ConfirmSettlementDto { PaidOutHours = 6m },
+        }.Select(dto => Record.ExceptionAsync(() => NewService().ConfirmAsync(settlement.Id, dto, admin.Id))).ToArray();
+        await WaitForBlockedQueriesAsync(2);
+        await transaction.RollbackAsync();
+        var outcomes = await Task.WhenAll(confirmations);
+
+        var saved = await NewContext().MonthlySettlements.SingleAsync();
+        var carriedOver = await NewContext().TimeBankAdjustments
+            .Where(a => a.SourceSettlementId == settlement.Id).SumAsync(a => a.Hours);
+        Assert.Equal(6m, saved.PaidOutHours + carriedOver);
+        Assert.Equal(carriedOver, saved.CarriedForwardHours);
+        Assert.IsType<ValidationException>(Assert.Single(outcomes, e => e != null));
+    }
+
+    [Fact]
+    public async Task Confirm_ForSomebodyWhoLeft_SettlesACarryOverIntoAMonthThatWasSkipped()
+    {
+        var left = Db.AddUser("Dana Departed", isDisabled: true);
+        var admin = Db.AddUser("Adam Admin", UserRole.Admin);
+        await Db.SaveChangesAsync();
+        await Db.SetGlobalScheduleAsync((DayOfWeek.Monday, 8m));
+        Db.AddClosedSession(left.Id, new DateOnly(2026, 3, 2), TimeSpan.FromHours(8), TimeSpan.FromHours(18));
+        await Db.SaveChangesAsync();
+        await NewService().GenerateForAllEmployeesAsync(2026, 3);
+        await NewService().GenerateForAllEmployeesAsync(2026, 4); // nothing to settle yet
+        var march = await NewContext().MonthlySettlements.SingleAsync();
+
+        await NewService().ConfirmAsync(march.Id, new ConfirmSettlementDto { CarryForwardHours = 2m }, admin.Id);
+
+        var april = await NewContext().MonthlySettlements.SingleAsync(s => s.Month == 4);
+        Assert.Equal(SettlementStatus.PendingReview, april.Status);
+        Assert.Equal(2m, april.NetBalanceHours);
+    }
+
+    [Fact]
+    public async Task Confirm_ForSomebodyWhoLeft_DoesNotSettleAMonthThatIsNotOver()
+    {
+        var thisMonth = TimeCalculationHelper.BusinessDate(DateTimeOffset.UtcNow);
+        var lastMonth = new DateOnly(thisMonth.Year, thisMonth.Month, 1).AddMonths(-1);
+        var left = Db.AddUser("Dana Departed", isDisabled: true);
+        var admin = Db.AddUser("Adam Admin", UserRole.Admin);
+        await Db.SaveChangesAsync();
+        Db.AddAdjustment(left.Id, lastMonth, 2m);
+        var settlement = Db.AddSettlement(left.Id, lastMonth.Year, lastMonth.Month, SettlementStatus.PendingReview, 2m);
+        await Db.SaveChangesAsync();
+
+        await NewService().ConfirmAsync(settlement.Id, new ConfirmSettlementDto { CarryForwardHours = 2m }, admin.Id);
+
+        Assert.Equal(1, await NewContext().MonthlySettlements.CountAsync());
+    }
 
     [Fact]
     public async Task Confirm_RejectsAnUnknownSettlement()

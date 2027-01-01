@@ -18,6 +18,8 @@ public class SettlementService(
     IMapper mapper,
     ILogger<SettlementService> logger) : ISettlementService
 {
+    private const string AlreadyConfirmedMessage = "This settlement has already been confirmed and is read-only.";
+
     public async Task GenerateForAllEmployeesAsync(int year, int month, CancellationToken ct = default)
     {
         var from = new DateOnly(year, month, 1);
@@ -164,7 +166,7 @@ public class SettlementService(
             ?? throw new ResourceNotFoundException("Settlement not found.");
 
         if (settlement.Status == SettlementStatus.Settled)
-            throw new ValidationException("This settlement has already been confirmed and is read-only.");
+            throw new ValidationException(AlreadyConfirmedMessage);
 
         // Check for unresolved sessions in the settlement month
         var from = new DateOnly(settlement.Year, settlement.Month, 1);
@@ -252,11 +254,26 @@ public class SettlementService(
             });
         }
 
-        await db.SaveChangesAsync(ct);
+        // Claimed in one statement: two confirmations at the same moment could otherwise both be
+        // saved, with the hours paid out by one and carried over by the other.
+        await using (var tx = await db.Database.BeginTransactionAsync(ct))
+        {
+            var claimed = await db.MonthlySettlements
+                .Where(s => s.Id == id && s.Status == SettlementStatus.PendingReview)
+                .ExecuteUpdateAsync(u => u.SetProperty(s => s.Status, SettlementStatus.Settled), ct);
+            if (claimed == 0) throw new ValidationException(AlreadyConfirmedMessage);
+
+            await db.SaveChangesAsync(ct);
+            await tx.CommitAsync(ct);
+        }
 
         // Next month's balance opens with this carry-over; refresh it if it was generated already.
         // The confirmation is saved by now, so a failure here must not turn it into an error.
-        try { await RecalculateNextMonthAsync(settlement, ct); }
+        try
+        {
+            await RecalculateNextMonthAsync(settlement, ct);
+            await GenerateSkippedNextMonthAsync(settlement, ct);
+        }
         catch (Exception ex) { logger.LogError(ex, "Failed to recalculate the settlement after {Id}.", id); }
 
         var msg = BuildEmployeeMessage(settlement, paidOut, carried);
@@ -350,6 +367,19 @@ public class SettlementService(
 
         await RecalculateAsync(nextPending, ct);
         await db.SaveChangesAsync(ct);
+    }
+
+    /// <summary>
+    /// Somebody who left only gets a settlement for a month with something to settle. When the month
+    /// after this one is already over, it was skipped for that reason, so hours carried over to it
+    /// now would never be settled. (A month that isn't over yet gets its settlement on the 1st.)
+    /// </summary>
+    private async Task GenerateSkippedNextMonthAsync(MonthlySettlement settlement, CancellationToken ct)
+    {
+        var next = new DateOnly(settlement.Year, settlement.Month, 1).AddMonths(1);
+        var isOver = next.AddMonths(1) <= TimeCalculationHelper.BusinessDate(DateTimeOffset.UtcNow);
+        if (settlement.User.IsDisabled && settlement.CarriedForwardHours != 0 && isOver)
+            await GenerateForEmployeeAsync(settlement.UserId, next.Year, next.Month, ct);
     }
 
     /// <summary>
