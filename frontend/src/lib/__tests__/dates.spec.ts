@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { buildMonthGrid, startOfMonth, startOfWeek, toLocalDateStr, weekdayIndex } from "../dates";
+import { buildMonthGrid, isWeekendDate, startOfMonth, startOfWeek, toLocalDateStr, weekdayIndex } from "../dates";
 
 describe("dates", () => {
   it("formats the local date, also right after midnight", () => {
@@ -10,6 +10,11 @@ describe("dates", () => {
   it("counts weekdays from Monday", () => {
     expect(weekdayIndex(new Date(2026, 2, 2))).toBe(0); // Monday
     expect(weekdayIndex(new Date(2026, 2, 8))).toBe(6); // Sunday
+  });
+
+  it("knows the weekend", () => {
+    const week = ["2026-03-06", "2026-03-07", "2026-03-08", "2026-03-09"]; // Friday to Monday
+    expect(week.map(isWeekendDate)).toEqual([false, true, true, false]);
   });
 
   it("finds the Monday, across a month, a year and the clock change", () => {

@@ -33,7 +33,7 @@ public class AdminService(
 
     /// <summary>
     /// Each user's minimum break per day, for <see cref="TimeCalculationHelper.CalculateDayWorkedMinutes"/>:
-    /// the per-employee override, else the global default, and none on a half day of leave.
+    /// the per-employee override, else the global default, and none in the weekend or on a half day of leave.
     /// </summary>
     private sealed record MinimumBreaks(
         Dictionary<string, int?> Overrides,
@@ -42,6 +42,7 @@ public class AdminService(
     {
         public int? For(string userId, DateOnly date) => TimeCalculationHelper.MinimumBreakOnDay(
             Overrides.TryGetValue(userId, out var own) ? own : Global,
+            date,
             Leave.GetValueOrDefault((userId, date)));
     }
 

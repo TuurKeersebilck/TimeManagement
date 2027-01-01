@@ -38,11 +38,12 @@ public static class TimeCalculationHelper
     public static bool IsHalfDayOfLeave(decimal leaveAmount) => leaveAmount == 0.5m;
 
     /// <summary>
-    /// The minimum break on a day with <paramref name="leaveAmount"/> days of leave in total. Someone
-    /// who works half a day needs no break, and can't start one on such a day either.
+    /// The minimum break on <paramref name="date"/>, a day with <paramref name="leaveAmount"/> days of
+    /// leave in total. There is none in the weekend: that work is overtime, often just a few hours.
+    /// Someone who works half a day needs no break, and can't start one on such a day either.
     /// </summary>
-    public static int? MinimumBreakOnDay(int? minimumBreakMinutes, decimal leaveAmount) =>
-        IsHalfDayOfLeave(leaveAmount) ? null : minimumBreakMinutes;
+    public static int? MinimumBreakOnDay(int? minimumBreakMinutes, DateOnly date, decimal leaveAmount) =>
+        IsWeekend(date) || IsHalfDayOfLeave(leaveAmount) ? null : minimumBreakMinutes;
 
     /// <summary>
     /// Worked minutes for one employee's day: each closed session's clock time minus its completed

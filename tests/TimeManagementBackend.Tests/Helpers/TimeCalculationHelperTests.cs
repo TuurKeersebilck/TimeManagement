@@ -74,12 +74,15 @@ public class TimeCalculationHelperTests
     }
 
     [Theory]
-    [InlineData(0.0, 30)]
-    [InlineData(0.5, null)] // half a day of work needs no break
-    [InlineData(1.0, 30)]
-    public void MinimumBreakOnDay_IsNoneOnAHalfDayOfLeave(double leaveAmount, int? expected)
+    [InlineData("2026-03-06", 0.0, 30)] // Friday
+    [InlineData("2026-03-06", 0.5, null)] // half a day of work needs no break
+    [InlineData("2026-03-06", 1.0, 30)]
+    [InlineData("2026-03-07", 0.0, null)] // Saturday: overtime, often just a few hours
+    [InlineData("2026-03-08", 0.0, null)] // Sunday
+    [InlineData("2026-03-09", 0.0, 30)] // Monday
+    public void MinimumBreakOnDay_IsNoneInTheWeekendOrOnAHalfDayOfLeave(string date, double leaveAmount, int? expected)
     {
-        Assert.Equal(expected, TimeCalculationHelper.MinimumBreakOnDay(30, (decimal)leaveAmount));
+        Assert.Equal(expected, TimeCalculationHelper.MinimumBreakOnDay(30, DateOnly.Parse(date), (decimal)leaveAmount));
     }
 
     [Fact]
