@@ -31,6 +31,9 @@ import {
   type EditableSession,
 } from "@/lib/daySessions";
 import { breakSecondsRemaining } from "@/lib/breakCountdown";
+import { buildHistoryRows } from "@/lib/historyRows";
+import { useHistoryMonth } from "@/composables/useHistoryMonth";
+import HistoryMonthCard from "@/components/HistoryMonthCard.vue";
 import {
   Dialog,
   DialogContent,
@@ -317,44 +320,28 @@ const canEndBreak = computed(() => isOnBreak.value && breakMinimumReached.value)
 
 // ─── History helpers ──────────────────────────────────────────────────────────
 
-type HistoryRow =
-  | { kind: "summary"; data: WorkDaySummaryDto }
-  | { kind: "holiday"; data: PublicHoliday };
+const firstDay = computed(() =>
+  summaries.value.reduce<string | null>((first, s) => (!first || s.date < first ? s.date : first), null)
+);
+const historyMonth = useHistoryMonth(todayStr, firstDay);
+const {
+  label: historyLabel,
+  balance: historyBalance,
+  loading: loadingHistory,
+  failed: historyFailed,
+  hasNext: historyHasNext,
+  hasPrevious: historyHasPrevious,
+} = historyMonth;
 
-const mergedHistory = computed<HistoryRow[]>(() => {
-  const summaryDates = new Set(summaries.value.map((s) => s.date));
-
-  const rows: HistoryRow[] = summaries.value.map((s) => ({
-    kind: "summary" as const,
-    data: s,
-  }));
-
-  for (const h of holidays.value) {
-    if (!h.isWorkingDay && h.date <= todayStr.value && !summaryDates.has(h.date)) {
-      rows.push({ kind: "holiday" as const, data: h });
-    }
-  }
-
-  return rows.sort((a, b) => b.data.date.localeCompare(a.data.date));
-});
-
-function flexDeltaForDay(s: WorkDaySummaryDto): number | null {
-  if (!overtime.value) return null;
-  const dayEntry = overtime.value.perDay.find((p) => p.date === s.date);
-  return dayEntry ? dayEntry.flexDelta : null;
-}
-
-// Today before its target is reached: nothing is counted yet, so there's no Δ to show.
-function isDayInProgress(s: WorkDaySummaryDto): boolean {
-  const dayEntry = overtime.value?.perDay.find((p) => p.date === s.date);
-  return !!dayEntry?.isProvisional && dayEntry.flexDelta === 0 && dayEntry.targetHours > 0;
-}
-
-function breakAutoDeductedMinutesForDay(s: WorkDaySummaryDto): number | null {
-  if (!overtime.value) return null;
-  const dayEntry = overtime.value.perDay.find((p) => p.date === s.date);
-  return dayEntry?.breakAutoDeductedMinutes ?? null;
-}
+const historyRows = computed(() =>
+  buildHistoryRows(
+    historyMonth.month.value,
+    todayStr.value,
+    summaries.value,
+    historyMonth.holidays.value,
+    historyBalance.value?.perDay ?? []
+  )
+);
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
 
@@ -654,6 +641,7 @@ async function refreshToday() {
 async function refreshAll() {
   await Promise.allSettled([
     refreshToday(),
+    historyMonth.load(),
     (async () => {
       loadingSummaries.value = true;
       try {
@@ -828,7 +816,8 @@ onMounted(async () => {
       }
     })(),
     loadTodayVacation(),
-    loadHolidays(),
+    // After each other: both ask for this year's holidays, which the server may still have to fetch
+    loadHolidays().then(historyMonth.load),
     loadWeekVacations(),
     loadPendingRequests(),
   ]);
@@ -1243,8 +1232,21 @@ onUnmounted(() => {
             </div>
           </div>
 
-          <div class="card overflow-hidden">
-            <div v-if="loadingSummaries" class="divide-y divide-slate-100 dark:divide-slate-800">
+          <HistoryMonthCard
+            :label="historyLabel"
+            :balance="historyBalance"
+            :loading="loadingHistory"
+            :failed="historyFailed"
+            :has-previous="historyHasPrevious"
+            :has-next="historyHasNext"
+            @previous="historyMonth.previous"
+            @next="historyMonth.next"
+            @retry="historyMonth.load"
+          />
+
+          <!-- Without the balance the days would show hours that can't be explained -->
+          <div v-if="!historyFailed" class="card overflow-hidden">
+            <div v-if="loadingSummaries || !historyBalance" class="divide-y divide-slate-100 dark:divide-slate-800">
               <div v-for="i in 5" :key="i" class="flex items-center gap-4 px-4 py-3.5">
                 <div class="h-3 bg-slate-200 dark:bg-slate-700 rounded w-24 animate-pulse" />
                 <div class="h-3 bg-slate-200 dark:bg-slate-700 rounded w-16 animate-pulse" />
@@ -1266,12 +1268,12 @@ onUnmounted(() => {
                 </TableRow>
               </TableHeader>
               <TableBody>
-                <TableEmpty v-if="mergedHistory.length === 0" :colspan="7">
+                <TableEmpty v-if="historyRows.length === 0" :colspan="7">
                   <ClockIcon class="size-8 text-slate-300 dark:text-slate-600 mb-2 mx-auto" />
-                  <p class="text-slate-500 dark:text-slate-400">No clocked days yet.</p>
+                  <p class="text-slate-500 dark:text-slate-400">No clocked days in this month.</p>
                 </TableEmpty>
 
-                <template v-else v-for="row in mergedHistory" :key="row.data.date + '-' + row.kind">
+                <template v-else v-for="row in historyRows" :key="row.date + '-' + row.kind">
                   <!-- Holiday row -->
                   <TableRow
                     v-if="row.kind === 'holiday'"
@@ -1286,6 +1288,23 @@ onUnmounted(() => {
                         <span class="text-sm text-slate-600 dark:text-slate-400">{{ row.data.name }}</span>
                         <span class="text-xs text-slate-400">Public holiday</span>
                       </div>
+                    </TableCell>
+                  </TableRow>
+
+                  <!-- Working day without hours -->
+                  <TableRow v-else-if="row.kind === 'missing'">
+                    <TableCell class="font-medium text-slate-900 dark:text-slate-100 whitespace-nowrap">
+                      {{ formatDate(row.date) }}
+                    </TableCell>
+                    <TableCell><span class="text-slate-400 text-xs">0h00m</span></TableCell>
+                    <TableCell>
+                      <span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-xs font-semibold font-mono bg-rose-50 dark:bg-rose-950 text-rose-700 dark:text-rose-300">
+                        <TrendingDownIcon class="size-3" />
+                        {{ formatSignedDuration(row.balance.flexDelta) }}
+                      </span>
+                    </TableCell>
+                    <TableCell :colspan="4" class="text-sm text-slate-500 dark:text-slate-400">
+                      No hours counted on this working day
                     </TableCell>
                   </TableRow>
 
@@ -1314,35 +1333,34 @@ onUnmounted(() => {
                         {{ formatDuration(row.data.totalWorkedHours) }}
                       </span>
                       <span v-else class="text-slate-400 text-xs">—</span>
+                      <!-- In the open, not only in a tooltip: a phone doesn't show those -->
+                      <p
+                        v-if="row.balance?.breakAutoDeductedMinutes"
+                        class="mt-0.5 text-[11px] whitespace-nowrap text-amber-600 dark:text-amber-400"
+                        :title="breakDeductionLabel(row.balance.breakAutoDeductedMinutes)"
+                      >
+                        {{ row.balance.breakAutoDeductedMinutes }} min break deducted
+                      </p>
                     </TableCell>
 
                     <!-- Flex delta -->
                     <TableCell>
                       <span
-                        v-if="isDayInProgress(row.data)"
+                        v-if="row.balance?.isProvisional && row.balance.flexDelta === 0 && row.balance.targetHours > 0"
                         class="text-slate-400 text-xs italic"
                         title="Counts once the day is over"
                       >in progress</span>
-                      <template v-else-if="flexDeltaForDay(row.data) !== null">
-                        <span
-                          class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-xs font-semibold font-mono"
-                          :class="flexDeltaForDay(row.data)! >= 0
-                            ? 'bg-emerald-50 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-300'
-                            : 'bg-rose-50 dark:bg-rose-950 text-rose-700 dark:text-rose-300'"
-                        >
-                          <component
-                            :is="flexDeltaForDay(row.data)! >= 0 ? TrendingUpIcon : TrendingDownIcon"
-                            class="size-3"
-                          />
-                          {{ formatSignedDuration(flexDeltaForDay(row.data)!) }}
-                        </span>
-                        <CoffeeIcon
-                          v-if="breakAutoDeductedMinutesForDay(row.data)"
-                          class="size-3.5 text-amber-500 shrink-0"
-                          :title="breakDeductionLabel(breakAutoDeductedMinutesForDay(row.data)!)"
-                        />
-                      </template>
-                      <span v-else class="text-slate-400 text-xs">—</span>
+                      <span
+                        v-else-if="row.balance"
+                        class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-xs font-semibold font-mono"
+                        :class="row.balance.flexDelta >= 0
+                          ? 'bg-emerald-50 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-300'
+                          : 'bg-rose-50 dark:bg-rose-950 text-rose-700 dark:text-rose-300'"
+                      >
+                        <component :is="row.balance.flexDelta >= 0 ? TrendingUpIcon : TrendingDownIcon" class="size-3" />
+                        {{ formatSignedDuration(row.balance.flexDelta) }}
+                      </span>
+                      <span v-else class="text-slate-400 text-xs">-</span>
                     </TableCell>
 
                     <!-- Sessions timeline -->

@@ -443,6 +443,43 @@ public class OvertimeCalculationServiceTests(PostgresFixture fixture) : Database
         Assert.Equal(-32m, result.RunningBalanceHours);
     }
 
+    [Fact]
+    public async Task AdjustmentsAreListedWithTheirReason_SoTheBalanceCanBeExplained()
+    {
+        var user = await ArrangeMondayOnlyScheduleAsync();
+        var colleague = Db.AddUser("Bram Employee");
+        await Db.SaveChangesAsync();
+        Db.AddClosedSession(user.Id, Monday, TimeSpan.FromHours(9), TimeSpan.FromHours(17));
+        Db.AddAdjustment(user.Id, NextMonday, -0.5m, "correction");
+        Db.AddAdjustment(user.Id, Monday, 2.5m, "carry-over");
+        Db.AddAdjustment(user.Id, new DateOnly(2026, 4, 1), 10m, "another month");
+        Db.AddAdjustment(colleague.Id, Monday, 7m, "somebody else's");
+        await Db.SaveChangesAsync();
+
+        var result = await NewService().CalculateAsync(user.Id, 2026, 3);
+
+        Assert.Equal([(Monday, 2.5m, "carry-over"), (NextMonday, -0.5m, "correction")],
+            result.Adjustments.Select(a => (a.Date, a.Hours, a.Reason)));
+        Assert.Equal(result.RunningBalanceHours, result.PerDay.Sum(d => d.FlexDelta) + result.Adjustments.Sum(a => a.Hours));
+    }
+
+    [Theory]
+    [InlineData(SettlementStatus.Settled, -30.5)]
+    [InlineData(SettlementStatus.PendingReview, null)] // nothing decided yet
+    public async Task SettledBalance_IsOnlyThereForAConfirmedMonth(SettlementStatus status, double? expected)
+    {
+        var user = await ArrangeMondayOnlyScheduleAsync();
+        Db.AddClosedSession(user.Id, Monday, TimeSpan.FromHours(9), TimeSpan.FromHours(17));
+        Db.AddSettlement(user.Id, 2026, 3, status, netBalanceHours: -30.5m);
+        Db.AddSettlement(user.Id, 2026, 2, SettlementStatus.Settled, netBalanceHours: 1m);
+        await Db.SaveChangesAsync();
+
+        var result = await NewService().CalculateAsync(user.Id, 2026, 3);
+
+        Assert.Equal((decimal?)expected, result.SettledBalanceHours);
+        Assert.Equal(-32m, result.RunningBalanceHours); // stays live
+    }
+
     // ── Compliance flags ──────────────────────────────────────────────────────
 
     [Fact]
