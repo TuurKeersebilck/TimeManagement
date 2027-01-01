@@ -264,7 +264,7 @@ const breakElapsedSeconds = computed<number>(() => {
 const completedBreakSecondsToday = computed<number>(() => {
   const status = today.value;
   if (!status) return 0;
-  // Same day as the server counts: the open session's date (closed sessions are loaded by UTC date).
+  // Same day as the server counts: the open session's date.
   const date = status.openSession?.date;
   const sessions = [...status.closedSessions.filter((s) => s.date === date), ...(status.openSession ? [status.openSession] : [])];
   return sessions

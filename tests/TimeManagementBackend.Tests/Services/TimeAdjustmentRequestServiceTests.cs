@@ -6,6 +6,7 @@ using Microsoft.Extensions.Logging.Abstractions;
 using NSubstitute;
 using NSubstitute.ExceptionExtensions;
 using TimeManagementBackend.Exceptions;
+using TimeManagementBackend.Helpers;
 using TimeManagementBackend.Models;
 using TimeManagementBackend.Models.DTOs;
 using TimeManagementBackend.Services;
@@ -27,12 +28,12 @@ public class TimeAdjustmentRequestServiceTests(PostgresFixture fixture) : Databa
     private readonly IEmailService _email = Substitute.For<IEmailService>();
     private readonly INotificationService _notifications = Substitute.For<INotificationService>();
 
-    private TimeAdjustmentRequestService NewService()
+    private TimeAdjustmentRequestService NewService(TimeProvider? clock = null)
     {
         var context = NewContext();
         return new TimeAdjustmentRequestService(
             context, CreateUserManager(context), _email, _notifications,
-            NullLogger<TimeAdjustmentRequestService>.Instance);
+            NullLogger<TimeAdjustmentRequestService>.Instance, clock);
     }
 
     private static DateTimeOffset At(int hour, int minute = 0) =>
@@ -181,7 +182,7 @@ public class TimeAdjustmentRequestServiceTests(PostgresFixture fixture) : Databa
     public async Task Create_RefusesAFutureDate()
     {
         var user = await ArrangeUserAsync();
-        var tomorrow = DateOnly.FromDateTime(DateTime.UtcNow).AddDays(1);
+        var tomorrow = TimeCalculationHelper.BusinessDate(DateTimeOffset.UtcNow).AddDays(1);
 
         var ex = await Assert.ThrowsAsync<ValidationException>(() =>
             NewService().CreateRequestAsync(user.Id, new CreateAdjustmentRequestDto
@@ -514,6 +515,8 @@ public class TimeAdjustmentRequestServiceTests(PostgresFixture fixture) : Databa
         Assert.Equal(AdjustmentRequestStatus.Rejected, saved.Status);
         Assert.True(saved.TokenUsed);
         Assert.Empty(await NewContext().WorkSessions.ToListAsync());
+        await _notifications.Received(1).NotifyUserAsync(
+            user.Id, Arg.Is<string>(m => m.Contains("rejected")), NotificationType.AdjustmentRejected, Arg.Any<CancellationToken>());
     }
 
     [Fact]
@@ -619,6 +622,30 @@ public class TimeAdjustmentRequestServiceTests(PostgresFixture fixture) : Databa
         Assert.Contains("would delete them", ex.Message);
         Assert.Equal(At(13), (await NewContext().WorkSessions.SingleAsync()).ClockIn);
         Assert.Equal(AdjustmentRequestStatus.Pending, (await NewContext().TimeAdjustmentRequests.SingleAsync()).Status);
+    }
+
+    [Theory]
+    [InlineData(false)] // corrected before the request was sent: the request knows about it
+    [InlineData(true)] // corrected afterwards: approving would delete hours the request never saw
+    public async Task Approve_OnlyDeletesACorrectedForgottenClockOutTheRequestKnewAbout(bool correctedAfterRequest)
+    {
+        var user = await ArrangeUserAsync();
+        var admin = Db.AddUser(role: UserRole.Admin);
+        var forgotten = Db.AddOpenSession(user.Id, Date, TimeSpan.FromHours(9));
+        forgotten.Status = WorkSessionStatus.Invalidated;
+        await Db.SaveChangesAsync();
+        Task CorrectAsync() => NewService().EditDayAsAdminAsync(new AdminEditDayDto
+        {
+            UserId = user.Id, Date = Date, DesiredDaySnapshot = Snapshot(Session(At(9), At(11), forgotten.Id)),
+        }, admin.Id);
+
+        if (!correctedAfterRequest) await CorrectAsync();
+        var request = await ArrangePendingRequestAsync(user.Id, Snapshot(Session(At(13), At(17))));
+        if (correctedAfterRequest) await CorrectAsync();
+        var refusal = await Record.ExceptionAsync(() => NewService().ApproveByIdAsync(request.Id, admin.Id));
+
+        Assert.Equal(correctedAfterRequest, refusal is ValidationException);
+        Assert.Equal(At(correctedAfterRequest ? 9 : 13), (await NewContext().WorkSessions.SingleAsync()).ClockIn);
     }
 
     [Theory]
@@ -1061,7 +1088,7 @@ public class TimeAdjustmentRequestServiceTests(PostgresFixture fixture) : Databa
         // Planning ahead only sets the flag the employee's clock-in starts from; there are no
         // hours to change, so nothing goes into the adjustment history.
         var (employee, admin) = await ArrangeEmployeeAndAdminAsync();
-        var tomorrow = DateOnly.FromDateTime(DateTime.UtcNow).AddDays(1);
+        var tomorrow = TimeCalculationHelper.BusinessDate(DateTimeOffset.UtcNow).AddDays(1);
 
         await NewService().EditDayAsAdminAsync(new AdminEditDayDto
         {
@@ -1075,10 +1102,25 @@ public class TimeAdjustmentRequestServiceTests(PostgresFixture fixture) : Databa
     }
 
     [Fact]
+    public async Task HoursJustAfterMidnight_AreNotOnAFutureDay()
+    {
+        // Half past midnight in Brussels, when it is still the day before in UTC.
+        var (employee, admin) = await ArrangeEmployeeAndAdminAsync();
+        var clock = new FixedTimeProvider(At(0, 30).AddHours(-1));
+        var night = Snapshot(Session(At(0, 5).AddHours(-1), At(0, 25).AddHours(-1)));
+
+        await NewService(clock).CreateRequestAsync(employee.Id,
+            new CreateAdjustmentRequestDto { Date = Date, Reason = "r", DesiredDaySnapshot = night }, BaseUrl);
+        await NewService(clock).EditDayAsAdminAsync(AdminEdit(employee.Id, night), admin.Id);
+
+        Assert.Single(await SessionsOnDateAsync(employee.Id));
+    }
+
+    [Fact]
     public async Task AdminEdit_RefusesHoursOnAFutureDay()
     {
         var (employee, admin) = await ArrangeEmployeeAndAdminAsync();
-        var tomorrow = DateOnly.FromDateTime(DateTime.UtcNow).AddDays(1);
+        var tomorrow = TimeCalculationHelper.BusinessDate(DateTimeOffset.UtcNow).AddDays(1);
 
         var ex = await Assert.ThrowsAsync<ValidationException>(() => NewService().EditDayAsAdminAsync(
             new AdminEditDayDto
