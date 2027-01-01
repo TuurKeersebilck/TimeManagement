@@ -32,7 +32,7 @@ describe("settlementService", () => {
   });
 
   it("posts the full allocation when confirming", async () => {
-    const payload = { paidOutHours: 4, carryForwardHours: 2, notes: "Paid with March payroll" };
+    const payload = { balanceHours: 6, paidOutHours: 4, carryForwardHours: 2, notes: "Paid with March payroll" };
 
     await settlementService.confirm(12, payload);
 
@@ -40,7 +40,7 @@ describe("settlementService", () => {
   });
 
   it("resolves confirm to nothing rather than leaking the raw response", async () => {
-    await expect(settlementService.confirm(12, { paidOutHours: 0, carryForwardHours: 0 }))
+    await expect(settlementService.confirm(12, { balanceHours: 0, paidOutHours: 0, carryForwardHours: 0 }))
       .resolves.toBeUndefined();
   });
 

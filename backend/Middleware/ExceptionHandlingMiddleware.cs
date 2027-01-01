@@ -44,6 +44,16 @@ public class ExceptionHandlingMiddleware
             return context.Response.WriteAsync(blocked);
         }
 
+        // SettlementChangedException has a code so the frontend can load the new numbers.
+        if (exception is Exceptions.SettlementChangedException sce)
+        {
+            _logger.LogWarning("Settlement confirm refused: the balance changed in the meantime.");
+            context.Response.StatusCode = (int)HttpStatusCode.Conflict;
+            context.Response.ContentType = "application/json";
+            return context.Response.WriteAsync(JsonSerializer.Serialize(
+                new { code = "SETTLEMENT_CHANGED", message = sce.Message }, options));
+        }
+
         // BreakTooShortException gets a structured payload so the frontend can render a countdown.
         if (exception is Exceptions.BreakTooShortException bts)
         {

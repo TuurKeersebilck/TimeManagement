@@ -138,10 +138,16 @@ public class SettlementServiceTests(PostgresFixture fixture) : DatabaseTestBase(
 
     // ── Confirmation ──────────────────────────────────────────────────────────
 
+    private Task<List<TimeBankAdjustment>> CarryOversAsync()
+        => NewContext().TimeBankAdjustments.Where(a => a.SourceSettlementId != null).ToListAsync();
+
+    /// <summary>A month whose balance is <paramref name="netBalanceHours"/>, through one correction.</summary>
     private async Task<MonthlySettlement> ArrangePendingSettlementAsync(decimal netBalanceHours = 6m)
     {
         var employee = Db.AddUser();
         await Db.SaveChangesAsync();
+        if (netBalanceHours != 0)
+            Db.AddAdjustment(employee.Id, new DateOnly(2026, 3, 2), netBalanceHours);
         var settlement = Db.AddSettlement(
             employee.Id, 2026, 3, SettlementStatus.PendingReview, netBalanceHours);
         await Db.SaveChangesAsync();
@@ -170,6 +176,32 @@ public class SettlementServiceTests(PostgresFixture fixture) : DatabaseTestBase(
         Assert.NotNull(saved.ReviewedAt);
     }
 
+    [Theory]
+    [InlineData(null)] // the list still had the old balance
+    [InlineData(6.0)] // the admin saw the old balance, while the row was refreshed since
+    public async Task Confirm_RefusesWhenTheBalanceChangedSinceTheReview(double? reviewed)
+    {
+        var settlement = await ArrangePendingSettlementAsync(netBalanceHours: 6m);
+        var admin = Db.AddUser("Adam Admin", UserRole.Admin);
+        Db.AddAdjustment(settlement.UserId, new DateOnly(2026, 3, 10), -2.25m);
+        await Db.SaveChangesAsync();
+        if (reviewed != null) await NewService().RecalculateAsync(settlement.Id);
+
+        var ex = await Assert.ThrowsAsync<SettlementChangedException>(() => NewService().ConfirmAsync(settlement.Id,
+            new ConfirmSettlementDto { BalanceHours = (decimal?)reviewed, PaidOutHours = 4m, CarryForwardHours = 2m }, admin.Id));
+
+        Assert.Contains("from 6h to 3.75h", ex.Message);
+        var saved = await NewContext().MonthlySettlements.SingleAsync();
+        Assert.Equal(SettlementStatus.PendingReview, saved.Status);
+        Assert.Null(saved.PaidOutHours);
+        Assert.Equal(3.75m, saved.NetBalanceHours); // ready for another look
+        Assert.Empty(await CarryOversAsync());
+
+        await NewService().ConfirmAsync(settlement.Id,
+            new ConfirmSettlementDto { BalanceHours = 3.75m, PaidOutHours = 3.75m }, admin.Id);
+        Assert.Equal(SettlementStatus.Settled, (await NewContext().MonthlySettlements.SingleAsync()).Status);
+    }
+
     [Fact]
     public async Task Confirm_WithNothingPaidOut_IsRecordedAsUnpaid()
     {
@@ -193,7 +225,7 @@ public class SettlementServiceTests(PostgresFixture fixture) : DatabaseTestBase(
         await NewService().ConfirmAsync(settlement.Id,
             new ConfirmSettlementDto { PaidOutHours = 0m, CarryForwardHours = 2.5m }, admin.Id);
 
-        var adjustment = Assert.Single(await NewContext().TimeBankAdjustments.ToListAsync());
+        var adjustment = Assert.Single(await CarryOversAsync());
 
         Assert.Equal(2.5m, adjustment.Hours);
         Assert.Equal(new DateOnly(2026, 4, 1), adjustment.EffectiveDate);
@@ -211,7 +243,7 @@ public class SettlementServiceTests(PostgresFixture fixture) : DatabaseTestBase(
         await NewService().ConfirmAsync(settlement.Id,
             new ConfirmSettlementDto { PaidOutHours = 0m, CarryForwardHours = -3m }, admin.Id);
 
-        var adjustment = Assert.Single(await NewContext().TimeBankAdjustments.ToListAsync());
+        var adjustment = Assert.Single(await CarryOversAsync());
         Assert.Equal(-3m, adjustment.Hours); // April opens three hours down
     }
 
@@ -220,6 +252,7 @@ public class SettlementServiceTests(PostgresFixture fixture) : DatabaseTestBase(
     {
         var employee = Db.AddUser();
         await Db.SaveChangesAsync();
+        Db.AddAdjustment(employee.Id, new DateOnly(2026, 12, 1), 5m);
         var settlement = Db.AddSettlement(employee.Id, 2026, 12, SettlementStatus.PendingReview, 5m);
         var admin = Db.AddUser("Adam Admin", UserRole.Admin);
         await Db.SaveChangesAsync();
@@ -227,7 +260,7 @@ public class SettlementServiceTests(PostgresFixture fixture) : DatabaseTestBase(
         await NewService().ConfirmAsync(settlement.Id,
             new ConfirmSettlementDto { PaidOutHours = 0m, CarryForwardHours = 5m }, admin.Id);
 
-        var adjustment = Assert.Single(await NewContext().TimeBankAdjustments.ToListAsync());
+        var adjustment = Assert.Single(await CarryOversAsync());
         Assert.Equal(new DateOnly(2027, 1, 1), adjustment.EffectiveDate);
     }
 
@@ -244,7 +277,7 @@ public class SettlementServiceTests(PostgresFixture fixture) : DatabaseTestBase(
 
         Assert.Contains("2026-04", ex.Message);
         Assert.Equal(SettlementStatus.PendingReview, (await NewContext().MonthlySettlements.FindAsync(settlement.Id))!.Status);
-        Assert.Empty(await NewContext().TimeBankAdjustments.ToListAsync());
+        Assert.Empty(await CarryOversAsync());
 
         // Without a carry-over the next month doesn't change, so that's fine.
         await NewService().ConfirmAsync(settlement.Id,
@@ -262,7 +295,7 @@ public class SettlementServiceTests(PostgresFixture fixture) : DatabaseTestBase(
         await NewService().ConfirmAsync(settlement.Id,
             new ConfirmSettlementDto { PaidOutHours = 6m, CarryForwardHours = 0m }, admin.Id);
 
-        Assert.Empty(await NewContext().TimeBankAdjustments.ToListAsync());
+        Assert.Empty(await CarryOversAsync());
     }
 
     [Fact]
@@ -513,8 +546,8 @@ public class SettlementServiceTests(PostgresFixture fixture) : DatabaseTestBase(
 
         var refreshed = Assert.Single(await NewContext().MonthlySettlements.ToListAsync());
         Assert.Equal(settlement.Id, refreshed.Id);
-        Assert.Equal(3m, refreshed.NetBalanceHours);
-        Assert.Equal(3m, refreshed.OvertimeHours);
+        Assert.Equal(15m, refreshed.NetBalanceHours);
+        Assert.Equal(15m, refreshed.OvertimeHours);
         Assert.Equal(SettlementStatus.PendingReview, refreshed.Status);
     }
 
@@ -522,7 +555,7 @@ public class SettlementServiceTests(PostgresFixture fixture) : DatabaseTestBase(
     public async Task Recalculate_RefreshesAPendingSettlement()
     {
         var settlement = await ArrangePendingSettlementAsync(netBalanceHours: 12m);
-        Db.AddAdjustment(settlement.UserId, new DateOnly(2026, 3, 10), -2m);
+        Db.AddAdjustment(settlement.UserId, new DateOnly(2026, 3, 10), -14m);
         await Db.SaveChangesAsync();
 
         var result = await NewService().RecalculateAsync(settlement.Id);
@@ -548,7 +581,6 @@ public class SettlementServiceTests(PostgresFixture fixture) : DatabaseTestBase(
     private async Task<(MonthlySettlement Settlement, User Admin)> ArrangeConfirmedSettlementAsync()
     {
         var settlement = await ArrangePendingSettlementAsync();
-        Db.AddAdjustment(settlement.UserId, new DateOnly(2026, 3, 10), 6m);
         var admin = Db.AddUser("Adam Admin", UserRole.Admin);
         await Db.SaveChangesAsync();
         await NewService().ConfirmAsync(settlement.Id,

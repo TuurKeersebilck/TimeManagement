@@ -320,6 +320,7 @@ async function confirmSettlement() {
   confirming.value = true;
   try {
     await settlementService.confirm(s.id, {
+      balanceHours: s.netBalanceHours,
       paidOutHours: payOutHours.value,
       carryForwardHours: carrySigned.value,
       notes: confirmNotes.value.trim() || undefined,
@@ -337,6 +338,8 @@ async function confirmSettlement() {
       toast.error(`Cannot confirm: ${blocked.blockers.map((b) => b.description).join("; ")}`);
     } else {
       toast.error(extractApiError(err, "Failed to confirm settlement"));
+      // Show the new numbers, unless another employee was opened in the meantime
+      if (getCodedError(err, "SETTLEMENT_CHANGED") && selected.value?.id === s.id) await loadDetail(s);
     }
   } finally {
     confirming.value = false;
