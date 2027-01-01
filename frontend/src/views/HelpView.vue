@@ -93,6 +93,11 @@ function toggle(section: string) {
             </div>
 
             <div class="space-y-1.5">
+              <p class="text-xs font-semibold uppercase tracking-wider text-slate-400 dark:text-slate-500">Checking a past month</p>
+              <p class="text-sm text-slate-600 dark:text-slate-400">The History tab shows one month at a time; use the arrows to go back. You see the month's balance, what every day counted for, when a break was deducted automatically, and any correction or carry-over with its reason. Once a month is settled, it also shows the balance it was settled with. Something not right? Send an adjustment request, or tell your admin when the month is already settled.</p>
+            </div>
+
+            <div class="space-y-1.5">
               <p class="text-xs font-semibold uppercase tracking-wider text-slate-400 dark:text-slate-500">Work from home</p>
               <p class="text-sm text-slate-600 dark:text-slate-400">Set the Working from home switch when you clock in; you can still change a day afterwards with the WFH switch in your history. When you clock in, the switch starts with your default WFH weekdays (Account page), or with what your admin already set for that day; you can still change it before clocking in.</p>
             </div>
@@ -383,7 +388,7 @@ function toggle(section: string) {
               </div>
               <div class="space-y-1.5">
                 <p class="text-xs font-semibold uppercase tracking-wider text-slate-400 dark:text-slate-500">Manual flex adjustments</p>
-                <p class="text-sm text-slate-600 dark:text-slate-400">On an employee's page, add or deduct hours from their flex balance with a date and reason (e.g. a training evening that wasn't clocked). Not possible in a month that's already settled (reopen the settlement first); carry-over adjustments created by a settlement can't be deleted.</p>
+                <p class="text-sm text-slate-600 dark:text-slate-400">On an employee's page, add or deduct hours from their flex balance with a date and reason (e.g. a training evening that wasn't clocked). Not possible in a month that's already settled (reopen the settlement first); carry-over adjustments created by a settlement can't be deleted. The employee sees the hours and the reason in their history.</p>
               </div>
             </div>
           </div>

@@ -980,6 +980,7 @@ function removeAdjustment(adjustment: TimeBankAdjustment) {
             class="input-field resize-none text-sm"
             placeholder="e.g. Carry forward June deficit"
           />
+          <p class="text-xs text-slate-400 dark:text-slate-500">The employee can read this in their history.</p>
         </div>
       </div>
 

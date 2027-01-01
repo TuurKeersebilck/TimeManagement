@@ -27,11 +27,18 @@ public class OvertimeCalculationService(AppDbContext db, TimeProvider? clock = n
             .Where(s => s.UserId == userId && s.Date >= monthStart && s.Date <= endDate)
             .ToListAsync(ct);
 
-        var adjustmentHours = await db.TimeBankAdjustments
+        var adjustments = await db.TimeBankAdjustments
             .Where(a => a.UserId == userId
                      && a.EffectiveDate >= monthStart
                      && a.EffectiveDate <= endDate)
-            .SumAsync(a => (decimal?)a.Hours, ct) ?? 0m;
+            .OrderBy(a => a.EffectiveDate).ThenBy(a => a.Id)
+            .Select(a => new BalanceAdjustmentDto { Date = a.EffectiveDate, Hours = a.Hours, Reason = a.Reason })
+            .ToListAsync(ct);
+
+        var settledBalanceHours = await db.MonthlySettlements
+            .Where(s => s.UserId == userId && s.Year == year && s.Month == month && s.Status == SettlementStatus.Settled)
+            .Select(s => (decimal?)s.NetBalanceHours)
+            .FirstOrDefaultAsync(ct);
 
         var config = await db.AppConfigurations.AsNoTracking().FirstOrDefaultAsync(ct);
         var employeeTarget = await db.EmployeeTargets
@@ -199,7 +206,7 @@ public class OvertimeCalculationService(AppDbContext db, TimeProvider? clock = n
 
         // ── Final result ──────────────────────────────────────────────────────────
 
-        var adjustmentMinutes = (long)Math.Round(adjustmentHours * 60);
+        var adjustmentMinutes = (long)Math.Round(adjustments.Sum(a => a.Hours) * 60);
         var runningBalanceMinutes = totalBalanceMinutes + adjustmentMinutes;
 
         return new OvertimeResultDto
@@ -208,6 +215,8 @@ public class OvertimeCalculationService(AppDbContext db, TimeProvider? clock = n
             Month = month,
             PerDay = perDay,
             RunningBalanceHours = Math.Round(runningBalanceMinutes / 60m, 2),
+            Adjustments = adjustments,
+            SettledBalanceHours = settledBalanceHours,
             ComplianceFlags = complianceFlags,
         };
     }

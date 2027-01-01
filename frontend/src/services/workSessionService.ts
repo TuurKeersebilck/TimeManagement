@@ -74,6 +74,10 @@ export interface OvertimeResultDto {
   month: number;
   perDay: PerDayOvertimeDto[];
   runningBalanceHours: number;
+  /** Manual corrections and settlement carry-overs that are part of the balance. */
+  adjustments: Array<{ date: string; hours: number; reason: string }>;
+  /** The balance the month was settled with, or null while it isn't confirmed. */
+  settledBalanceHours: number | null;
   complianceFlags: Array<{
     date: string;
     type: "DailyOvertime" | "WeeklyOvertime";
