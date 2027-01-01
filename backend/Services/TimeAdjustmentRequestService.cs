@@ -17,8 +17,10 @@ public class TimeAdjustmentRequestService(
     UserManager<User> userManager,
     IEmailService emailService,
     INotificationService notificationService,
-    ILogger<TimeAdjustmentRequestService> logger) : ITimeAdjustmentRequestService
+    ILogger<TimeAdjustmentRequestService> logger,
+    TimeProvider? clock = null) : ITimeAdjustmentRequestService
 {
+    private readonly TimeProvider _clock = clock ?? TimeProvider.System;
     private const int TokenExpiryDays = 30;
 
     private const string DayChangedMessage =
@@ -31,7 +33,7 @@ public class TimeAdjustmentRequestService(
         string appUrl,
         CancellationToken ct = default)
     {
-        if (dto.Date > DateOnly.FromDateTime(DateTime.UtcNow))
+        if (dto.Date > TimeCalculationHelper.BusinessDate(_clock.GetUtcNow()))
             throw new ValidationException("Cannot submit an adjustment request for a future date.");
 
         ValidateSnapshot(dto.DesiredDaySnapshot, dto.Date);
@@ -197,15 +199,11 @@ public class TimeAdjustmentRequestService(
         try { ValidateSnapshot(snapshot, request.Date); }
         catch (ValidationException ex)
         {
-            await ClaimAsync(request.Id, AdjustmentRequestStatus.Rejected, null, ct);
-            throw new ValidationException($"Request was automatically rejected: {ex.Message}");
+            throw await RejectAutomaticallyAsync(request, ex.Message, ct);
         }
 
         if (await SettlementLockHelper.IsMonthSettledAsync(db, request.UserId, request.Date, ct))
-        {
-            await ClaimAsync(request.Id, AdjustmentRequestStatus.Rejected, null, ct);
-            throw new ValidationException("Request was automatically rejected: the month has already been settled.");
-        }
+            throw await RejectAutomaticallyAsync(request, "the month has already been settled.", ct);
 
         await ApplyApprovalAsync(request, snapshot, adminUserId: null, ct);
     }
@@ -320,6 +318,15 @@ public class TimeAdjustmentRequestService(
             throw new ValidationException("This request was just reviewed by someone else. Refresh to see its status.");
     }
 
+    /// <summary>Closes a request that can't be approved any more; returns what to tell the admin.</summary>
+    private async Task<ValidationException> RejectAutomaticallyAsync(
+        TimeAdjustmentRequest request, string reason, CancellationToken ct)
+    {
+        await ClaimAsync(request.Id, AdjustmentRequestStatus.Rejected, null, ct);
+        await NotifyEmployeeOfOutcomeAsync(request, approved: false, ct);
+        return new ValidationException($"Request was automatically rejected: {reason}");
+    }
+
     private async Task ApplyApprovalAsync(
         TimeAdjustmentRequest request, DesiredDaySnapshotDto snapshot, string? adminUserId, CancellationToken ct)
     {
@@ -359,7 +366,7 @@ public class TimeAdjustmentRequestService(
             .Where(s => s.UserId == request.UserId && s.Date == request.Date
                         && !requestedIds.Contains(s.Id)
                         && s.Status != WorkSessionStatus.Invalidated
-                        && (s.ClockOutServerStamp == null || s.ClockOutServerStamp > request.RequestedAt))
+                        && (s.Status == WorkSessionStatus.Open || s.ClockOutServerStamp > request.RequestedAt))
             .Select(s => new { s.ClockIn, s.ClockOut })
             .ToListAsync(ct);
 
@@ -424,6 +431,8 @@ public class TimeAdjustmentRequestService(
                 session.ClockIn = clockIn;
                 session.ClockOut = clockOut;
                 session.Status = WorkSessionStatus.Closed;
+                // A forgotten clock-out never got one: it is filled in here and now.
+                session.ClockOutServerStamp ??= now;
             }
             else
             {
@@ -488,7 +497,7 @@ public class TimeAdjustmentRequestService(
 
         // A future day can't have hours yet, but its WFH can be planned ahead: the employee's
         // clock-in switch starts from it.
-        if (dto.Date > DateOnly.FromDateTime(DateTime.UtcNow))
+        if (dto.Date > TimeCalculationHelper.BusinessDate(_clock.GetUtcNow()))
         {
             if (dto.DesiredDaySnapshot.Sessions.Count > 0 || dto.WorkedFromHome is null)
                 throw new ValidationException("Cannot add hours for a future date.");

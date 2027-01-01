@@ -105,8 +105,8 @@ function toggle(section: string) {
             <div class="space-y-1.5">
               <p class="text-xs font-semibold uppercase tracking-wider text-slate-400 dark:text-slate-500">Vacation interaction</p>
               <ul class="text-sm text-slate-600 dark:text-slate-400 space-y-1 list-disc list-inside">
-                <li><span class="font-medium text-slate-700 dark:text-slate-300">Full-day vacation</span> — clock-in is blocked for that day</li>
-                <li><span class="font-medium text-slate-700 dark:text-slate-300">Half-day vacation (0.5)</span> — only clock in and clock out are allowed; no break events, and no minimum break is deducted</li>
+                <li><span class="font-medium text-slate-700 dark:text-slate-300">Full-day vacation</span>: clock-in is blocked for that day</li>
+                <li><span class="font-medium text-slate-700 dark:text-slate-300">Half-day vacation (0.5)</span>: only clock in and clock out are allowed; no break events, and no minimum break is deducted</li>
               </ul>
             </div>
           </div>
@@ -491,10 +491,10 @@ function toggle(section: string) {
               <div class="space-y-1.5">
                 <p class="text-xs font-semibold uppercase tracking-wider text-slate-400 dark:text-slate-500">Emails the app sends</p>
                 <ul class="text-sm text-slate-600 dark:text-slate-400 space-y-1 list-disc list-inside">
-                  <li><span class="font-medium text-slate-700 dark:text-slate-300">Adjustment request</span> — to the admin notification address when an employee submits one, with a link to check and approve it</li>
-                  <li><span class="font-medium text-slate-700 dark:text-slate-300">Vacation request</span> — to the admin notification address when an employee submits a vacation request (one email per submit, listing every period), with a link to review it in the app</li>
-                  <li><span class="font-medium text-slate-700 dark:text-slate-300">Settlement reminders</span> — to the admin notification address when settlements are ready, and every Monday while any are pending</li>
-                  <li><span class="font-medium text-slate-700 dark:text-slate-300">Missed clock-in</span> — to an employee the morning after a working day without any clock-in (not on full-day leave)</li>
+                  <li><span class="font-medium text-slate-700 dark:text-slate-300">Adjustment request</span>: to the admin notification address when an employee submits one, with a link to check and approve it</li>
+                  <li><span class="font-medium text-slate-700 dark:text-slate-300">Vacation request</span>: to the admin notification address when an employee submits a vacation request (one email per submit, listing every period), with a link to review it in the app</li>
+                  <li><span class="font-medium text-slate-700 dark:text-slate-300">Settlement reminders</span>: to the admin notification address when settlements are ready, and every Monday while any are pending</li>
+                  <li><span class="font-medium text-slate-700 dark:text-slate-300">Missed clock-in</span>: to an employee the morning after a working day without any clock-in (not on full-day leave)</li>
                 </ul>
                 <p class="text-sm text-slate-600 dark:text-slate-400">Each can be switched off under App Settings → Email types; leaving the notification address empty stops the admin emails. These are always sent: invites, password resets, the outcome of an employee's adjustment or vacation request, and a warning to an employee one to two weeks before their calendar feed expires.</p>
               </div>
